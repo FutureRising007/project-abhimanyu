@@ -1,0 +1,17 @@
+# Rate limits & budgets — enforced centrally by the Go scope proxy / control-plane.
+# A runaway agent cannot hammer the target or burn the budget.
+
+per_host:
+  requests_per_second: 25        # steady-state cap per target host
+  burst: 50                      # token-bucket burst allowance
+  max_concurrent: 20             # in-flight requests per host
+
+scan_budget:
+  max_wall_seconds: 1800         # hard stop for a whole scan (circuit breaker)
+  max_llm_tokens: 2000000        # token circuit breaker across all agents
+  max_requests: 50000            # total proxied requests per scan
+
+agent_budget:                    # defaults applied to a job when its Job.budget omits a field
+  max_tokens: 60000
+  max_seconds: 120
+  max_requests: 400

@@ -1,0 +1,227 @@
+# AI Red-Team Swarm — one compose file for the whole stack.
+# Core infra (redis, postgres) comes up by default.
+# App services live under the `apps` profile and are fleshed out per phase:
+#   docker compose up -d redis postgres        # Phase 0+ : just the stores
+#   docker compose --profile apps up -d --build # once services are built
+#
+# SECURITY (CRIT-03): host ports publish on 127.0.0.1 ONLY; Redis and Postgres require
+# passwords; the target (juice-shop) lives on isolated networks and can reach NEITHER the
+# stores NOR the control plane — its only inbound path for attack traffic is through the
+# exploit-engine scope proxy, and its only outbound path is the canary callback on agents.
+name: redteam-swarm
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: rts-redis
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-rts_redis_dev_change_me}"]
+    environment:
+      # redis-cli (healthcheck) authenticates from this env var — no password on argv.
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-rts_redis_dev_change_me}
+    ports:
+      - "127.0.0.1:6380:6379"   # loopback only; host 6380 -> container 6379
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [backend-net]
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: rts-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-rts}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rts_postgres_dev_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-redteam}
+    ports:
+      - "127.0.0.1:5433:5432"   # loopback only; host 5433 -> container 5432
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./postgres/schema.sql:/docker-entrypoint-initdb.d/00-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rts} -d ${POSTGRES_DB:-redteam}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [backend-net]
+
+  # The demo target. OWASP Juice Shop, reachable by the proxy as juice-shop:3000 on
+  # target-net (allowlisted in scope/allowlist.yaml) and on the host at 127.0.0.1:3000.
+  # It is NOT on backend-net: it cannot resolve or connect to postgres/redis/control-plane.
+  juice-shop:
+    profiles: ["apps"]
+    image: bkimminich/juice-shop:latest
+    container_name: juice-shop
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks: [target-net, callback-net]
+
+  control-plane:
+    profiles: ["apps"]
+    build:
+      context: ..
+      dockerfile: control-plane/Dockerfile
+    container_name: rts-control-plane
+    environment:
+      # COMPOSE_* override names (never host .env POSTGRES_URL=...localhost:5433) let managed
+      # external stores override cleanly without breaking in-network defaults (MED-10).
+      REDIS_URL: ${COMPOSE_REDIS_URL:-redis://:${REDIS_PASSWORD:-rts_redis_dev_change_me}@redis:6379}
+      POSTGRES_URL: ${COMPOSE_POSTGRES_URL:-postgres://${POSTGRES_USER:-rts}:${POSTGRES_PASSWORD:-rts_postgres_dev_change_me}@postgres:5432/${POSTGRES_DB:-redteam}?sslmode=disable}
+      RTS_PLAYBOOKS_DIR: /playbooks   # mounted so the coverage scoreboard is complete
+      CORS_ALLOW_ORIGIN: ${CORS_ALLOW_ORIGIN:-http://localhost:3001}
+      # Autonomous HTTP dispatch only enqueues jobs when real task workers run (CRIT-02).
+      RTS_WORKERS_ENABLED: ${RTS_WORKERS_ENABLED:-0}
+    ports:
+      - "127.0.0.1:8080:8080"   # HTTP + WebSocket fan-out, loopback only
+    volumes:
+      - ../playbooks:/playbooks:ro
+    depends_on:
+      redis: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+    networks: [backend-net]
+
+  exploit-engine:
+    profiles: ["apps"]
+    build:
+      context: ..
+      dockerfile: exploit-engine/Dockerfile
+    container_name: rts-exploit-engine
+    environment:
+      REDIS_URL: ${COMPOSE_REDIS_URL:-redis://:${REDIS_PASSWORD:-rts_redis_dev_change_me}@redis:6379}
+      SCOPE_ALLOWLIST_FILE: /scope/allowlist.yaml
+    ports:
+      - "127.0.0.1:8081:8081"   # scope proxy, loopback only
+    volumes:
+      - ./scope:/scope:ro
+    healthcheck:
+      # Distroless has no shell/wget — binary's built-in healthcheck client probes /healthz.
+      test: ["CMD", "/exploit-engine", "-healthcheck"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+      start_period: 5s
+    depends_on:
+      redis: { condition: service_healthy }
+    # On backend-net (so agents/scanner/CP reach it) AND target-net (so it can dial the target).
+    networks: [backend-net, target-net]
+
+  agents:
+    profiles: ["apps"]
+    build:
+      context: ..
+      dockerfile: agents/Dockerfile
+    container_name: rts-agents
+    environment:
+      REDIS_URL: ${COMPOSE_REDIS_URL:-redis://:${REDIS_PASSWORD:-rts_redis_dev_change_me}@redis:6379}
+      POSTGRES_URL: ${COMPOSE_POSTGRES_URL:-postgres://${POSTGRES_USER:-rts}:${POSTGRES_PASSWORD:-rts_postgres_dev_change_me}@postgres:5432/${POSTGRES_DB:-redteam}}
+      SCOPE_PROXY_URL: http://exploit-engine:8081
+      # In-compose target default. NEVER interpolate the host .env DEMO_TARGET_HOST here
+      # (that is the host-run CLI default and often points at localhost:3000). CRIT-04.
+      DEMO_TARGET_HOST: ${COMPOSE_DEMO_TARGET_HOST:-juice-shop:3000}
+      # Canary OOB listener: bind on all interfaces inside the container, advertise the
+      # compose service name so juice-shop (on callback-net) can reach it back (HIGH-06).
+      RTS_CANARY_BIND_HOST: ${RTS_CANARY_BIND_HOST:-0.0.0.0}
+      RTS_CANARY_ADVERTISE_HOST: ${RTS_CANARY_ADVERTISE_HOST:-agents}
+      # Provider-matched direct fallback model overrides (LLM_CHEAP_MODEL was retired).
+      ANTHROPIC_FALLBACK_MODEL: ${ANTHROPIC_FALLBACK_MODEL:-}
+      OPENAI_FALLBACK_MODEL: ${OPENAI_FALLBACK_MODEL:-}
+      OPENROUTER_FALLBACK_MODEL: ${OPENROUTER_FALLBACK_MODEL:-}
+      GROQ_FALLBACK_MODEL: ${GROQ_FALLBACK_MODEL:-}
+      DEEPINFRA_FALLBACK_MODEL: ${DEEPINFRA_FALLBACK_MODEL:-}
+      GOOGLE_FALLBACK_MODEL: ${GOOGLE_FALLBACK_MODEL:-}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-}
+      RTS_CANARY_WAIT_S: ${RTS_CANARY_WAIT_S:-2.5}
+      # Direct providers (fallback) + the OpenAI-compatible gateways the roles route to.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      DEEPINFRA_API_KEY: ${DEEPINFRA_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      # Per-role routing overrides (empty string = unset, resolved via defaults in routing.py).
+      RTS_ROUTER_GATEWAY: ${RTS_ROUTER_GATEWAY:-}
+      RTS_ROUTER_MODEL: ${RTS_ROUTER_MODEL:-}
+      RTS_EXPLOIT_FAST_GATEWAY: ${RTS_EXPLOIT_FAST_GATEWAY:-}
+      RTS_EXPLOIT_FAST_MODEL: ${RTS_EXPLOIT_FAST_MODEL:-}
+      RTS_EXPLOIT_DEEP_GATEWAY: ${RTS_EXPLOIT_DEEP_GATEWAY:-}
+      RTS_EXPLOIT_DEEP_MODEL: ${RTS_EXPLOIT_DEEP_MODEL:-}
+      RTS_CODE_AUDIT_GATEWAY: ${RTS_CODE_AUDIT_GATEWAY:-}
+      RTS_CODE_AUDIT_MODEL: ${RTS_CODE_AUDIT_MODEL:-}
+      RTS_TRIAGE_GATEWAY: ${RTS_TRIAGE_GATEWAY:-}
+      RTS_TRIAGE_MODEL: ${RTS_TRIAGE_MODEL:-}
+      RTS_SYNTH_GATEWAY: ${RTS_SYNTH_GATEWAY:-}
+      RTS_SYNTH_MODEL: ${RTS_SYNTH_MODEL:-}
+      RTS_LLM_TIMEOUT_S: ${RTS_LLM_TIMEOUT_S:-}
+      RTS_LLM_MAX_RETRIES: ${RTS_LLM_MAX_RETRIES:-}
+      RTS_LLM_MAX_TOKENS: ${RTS_LLM_MAX_TOKENS:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+      RTS_PLAYBOOKS_DIR: /app/playbooks   # the squad tool packs load playbooks from here
+    volumes:
+      - ../playbooks:/app/playbooks:ro
+    depends_on:
+      redis: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      exploit-engine: { condition: service_healthy }
+      juice-shop: { condition: service_started }
+    # backend-net for stores/proxy; callback-net so the target can reach the canary listener.
+    networks: [backend-net, callback-net]
+
+  scanner:
+    profiles: ["apps"]
+    build:
+      context: ..
+      dockerfile: scanner/Dockerfile
+    container_name: rts-scanner
+    environment:
+      POSTGRES_URL: ${COMPOSE_POSTGRES_URL:-postgres://${POSTGRES_USER:-rts}:${POSTGRES_PASSWORD:-rts_postgres_dev_change_me}@postgres:5432/${POSTGRES_DB:-redteam}?sslmode=disable}
+      SCOPE_PROXY_URL: http://exploit-engine:8081
+    # Optional read-only source bind for whitebox scans: uncomment and point to a host repo,
+    # then run scan_target with --repo /repo inside the scanner container.
+    # volumes:
+    #   - ${SCANNER_REPO_PATH:-../repos/target-src}:/repo:ro
+    depends_on:
+      redis: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      exploit-engine: { condition: service_healthy }
+    # backend-net ONLY — scanner must reach the target through exploit-engine, never direct.
+    networks: [backend-net]
+
+  frontend:
+    profiles: ["apps"]
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+      args:
+        # Baked in at build time. /api uses frontend nginx's same-origin /api/ reverse
+        # proxy to http://control-plane:8080/ (works locally AND behind a public tunnel
+        # to frontend only — browser never needs direct access to port 8080).
+        # Empty ("") or missing ?scan=<id> shows the clearly-labelled DEMO fixture.
+        VITE_CP_BASE: ${VITE_CP_BASE:-/api}
+    container_name: rts-frontend
+    ports:
+      - "127.0.0.1:3001:8080"   # loopback only; host 3001 -> unprivileged nginx:8080
+    depends_on:
+      - control-plane
+    networks: [backend-net]
+
+volumes:
+  redis-data:
+  pg-data:
+
+# Three isolated bridges enforce Rule #3 (all target traffic crosses the scope proxy) at
+# the network layer — not just in code (CRIT-03):
+#   backend-net  : postgres, redis, control-plane, frontend, exploit-engine, agents, scanner
+#   target-net   : exploit-engine + juice-shop ONLY (proxy is the sole inbound attack path)
+#   callback-net : agents + juice-shop ONLY (target agent can reach the OOB canary listener)
+# Do NOT set `internal: true` on backend-net — agents needs internet egress for LLM APIs.
+networks:
+  backend-net:
+    driver: bridge
+  target-net:
+    driver: bridge
+  callback-net:
+    driver: bridge

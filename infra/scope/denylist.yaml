@@ -1,0 +1,39 @@
+# Destructive-action denylist — enforced in the proxy, NOT left to agent judgment.
+# These are the hard safety constraints re-locked throughout planning. The proxy
+# refuses the matching traffic centrally instead of trusting every agent to behave.
+
+# No real denial-of-service. High-volume floods are blocked; detection-only
+# egress/rate checks are allowed instead.
+block_dos_floods: true
+
+# No live MFA-bypassing phishing (AiTM/Evilginx). Detection-only
+# phishing-resistant-MFA checks are allowed instead.
+block_live_phishing: true
+
+# Dependency-confusion / typosquat testing stays a detection-only lockfile/manifest
+# scan. NEVER publish/register a real package to a public registry.
+block_registry_publish: true
+blocked_registry_hosts:
+  - registry.npmjs.org
+  - pypi.org
+  - upload.pypi.org
+  - rubygems.org
+  - "*.jfrog.io"
+
+# No live C2 / persistence establishment.
+block_c2_establishment: true
+
+# HTTP methods/paths that mutate or destroy target state are blocked by default
+# unless an explicit, scoped allow is set for a specific demo flow.
+blocked_methods: [DELETE]
+blocked_path_patterns:
+  - "(?i)/admin/.*delete"
+  - "(?i)/.*/drop"
+  - "(?i)/api/.*/purge"
+
+# IAM privesc / cloud-posture / container-K8s-breakout need live cloud creds not
+# available in a black-box external demo — flagged as roadmap, never executed here.
+roadmap_only:
+  - iam_privilege_escalation
+  - cloud_posture_live
+  - k8s_container_breakout

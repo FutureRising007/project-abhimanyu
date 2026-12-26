@@ -1,0 +1,27 @@
+# Scope allowlist — read by the Go scope proxy at boot.
+# THE single source of truth for what the swarm is allowed to touch.
+# An LLM hallucinating an out-of-scope host simply cannot reach it: the proxy drops it.
+#
+# Add ONLY hosts you are authorized to test. During dev/demo this is the local
+# Juice Shop target and the multi-tenant stub — nothing else.
+
+allowed_hosts:
+  - localhost
+  - 127.0.0.1
+  - "[::1]"
+  - juice-shop              # docker compose service name (same network)
+  # - stub.localhost        # the Phase 4/5 multi-tenant stub
+  - security-crawl-maze.app # Google public crawler benchmark (recon discovery-rate; authorized for automated scanners)
+  - vampi                   # erev0s/VAmPI self-hosted vulnerable API (generalization test target, own lab)
+  - dpi-punk-spending-excited.trycloudflare.com
+  - brokencrystals.com      # BrokenCrystals deliberately-vulnerable app (authorized benchmark target)
+
+# Ports allowed per host (empty list = any port on an allowed host).
+# 8080 (control-plane) and 8081 (the proxy itself) are intentionally EXCLUDED so the proxy
+# can never be coerced into relaying to the control plane or back to itself on loopback
+# (SSRF-into-own-infra via the forward proxy — CRIT-03).
+allowed_ports: [80, 443, 3000, 3001, 5000]
+
+# Out-of-band callback host used by OOB oracles (SSRF, blind injection, JKU-SSRF).
+# The proxy permits egress to this collaborator host specifically.
+oob_callback_host: ""   # e.g. your interactsh / collaborator domain; empty = OOB oracles disabled

@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS findings (
     scan_id       UUID NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
     type          TEXT NOT NULL,                      -- playbook id / attack type
     squad         TEXT NOT NULL
-                  CHECK (squad IN ('Recon','WebExploit','Identity','SaaSLogic','AIGauntlet','SupplyChain','Synthesis')),
+                  CHECK (squad IN ('Recon','WebExploit','Identity','SaaSLogic','AIGauntlet','SupplyChain','Synthesis','Exposure')),
     confidence    TEXT NOT NULL
                   CHECK (confidence IN ('confirmed','potential')),
     location      JSONB NOT NULL DEFAULT '{}'::jsonb, -- {host,endpoint,file,line}
@@ -93,7 +93,7 @@ CREATE TABLE IF NOT EXISTS playbook_runs (
     scan_id        UUID NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
     playbook_id    TEXT NOT NULL,
     squad          TEXT NOT NULL
-                   CHECK (squad IN ('Recon','WebExploit','Identity','SaaSLogic','AIGauntlet','SupplyChain','Synthesis')),
+                   CHECK (squad IN ('Recon','WebExploit','Identity','SaaSLogic','AIGauntlet','SupplyChain','Synthesis','Exposure')),
     mode           TEXT NOT NULL DEFAULT 'direct',
     status         TEXT NOT NULL
                    CHECK (status IN ('started','completed','error','budget_stopped')),
@@ -140,4 +140,34 @@ BEGIN
                     AND COALESCE(oracle_result->>'oracle', '') <> '')
             ) NOT VALID;
     END IF;
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- Squad CHECK widening for the Exposure breadth squad. Both findings.squad and
+-- playbook_runs.squad gain 'Exposure'. On an existing volume the older auto-named
+-- `<table>_squad_check` constraints still list only 7 squads, so they must be
+-- replaced or Postgres would reject Exposure finding / playbook_runs rows.
+-- Idempotent: skipped when already updated; VALIDATE runs on every apply and is a
+-- no-op on VALID constraints (all existing squads are a strict subset).
+-- ---------------------------------------------------------------------------
+DO $$
+DECLARE
+    tbl text;
+    cname text;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY['findings', 'playbook_runs'] LOOP
+        cname := tbl || '_squad_check';
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint
+             WHERE conname = cname
+               AND conrelid = to_regclass(tbl)
+               AND pg_get_constraintdef(oid) LIKE '%Exposure%'
+        ) THEN
+            EXECUTE format('ALTER TABLE %I DROP CONSTRAINT IF EXISTS %I', tbl, cname);
+            EXECUTE format(
+                'ALTER TABLE %I ADD CONSTRAINT %I CHECK (squad IN (''Recon'',''WebExploit'',''Identity'',''SaaSLogic'',''AIGauntlet'',''SupplyChain'',''Synthesis'',''Exposure'')) NOT VALID',
+                tbl, cname);
+        END IF;
+        EXECUTE format('ALTER TABLE %I VALIDATE CONSTRAINT %I', tbl, cname);
+    END LOOP;
 END $$;
