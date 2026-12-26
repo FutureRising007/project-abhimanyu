@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://redteam-swarm/shared/event.schema.json",
+  "title": "Event",
+  "description": "Live telemetry published to the Redis stream `events:scan:{id}`. Consumed by the Go control-plane (WS fan-out to UI) and the synthesizer.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["ts", "actor", "kind", "data"],
+  "properties": {
+    "ts": { "type": "string", "format": "date-time", "description": "ISO-8601 timestamp." },
+    "actor": { "type": "string", "description": "Who emitted it, e.g. 'agent:Identity#3', 'scanner', 'scope-proxy'." },
+    "kind": {
+      "type": "string",
+      "enum": ["thought", "probe", "finding", "status", "error"],
+      "description": "thought = agent reasoning; probe = an HTTP action; finding = a verified/potential finding; status = lifecycle; error = failure."
+    },
+    "scan_id": { "type": ["string", "null"] },
+    "data": {
+      "description": "Kind-specific payload. For kind=finding this is a Finding object; for probe it's request/response metadata; for thought it's free text.",
+      "type": ["object", "string"]
+    }
+  }
+}

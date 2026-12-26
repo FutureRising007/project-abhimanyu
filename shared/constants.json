@@ -1,0 +1,37 @@
+{
+  "description": "Canonical names shared by Go and Python so neither side drifts. Redis stream names, squads, oracle ids, confidence labels.",
+  "squads": ["Recon", "WebExploit", "Identity", "SaaSLogic", "AIGauntlet", "SupplyChain", "Synthesis"],
+  "confidence_labels": ["confirmed", "potential"],
+  "streams": {
+    "job_stream_prefix": "tasks:",
+    "job_streams": {
+      "Recon": "tasks:recon",
+      "WebExploit": "tasks:webexploit",
+      "Identity": "tasks:identity",
+      "SaaSLogic": "tasks:saas_logic",
+      "AIGauntlet": "tasks:ai_redteam",
+      "SupplyChain": "tasks:supply_chain"
+    },
+    "event_stream_template": "events:scan:{scan_id}"
+  },
+  "event_kinds": ["thought", "probe", "finding", "status", "error"],
+  "node_kinds": ["Host", "Endpoint", "CodeFile", "CodeSink", "AuthIdentity", "Secret", "AIEndpoint", "Finding"],
+  "oracle_ids": [
+    "auth-success",
+    "baas-exposure",
+    "canary-echo",
+    "dangling-claim",
+    "error-signature",
+    "file-marker",
+    "forged-token-accept",
+    "introspection-dump",
+    "manifest-confusion",
+    "marker-exfil",
+    "multi-session-diff",
+    "nhi-token",
+    "reflection",
+    "tenant-leak",
+    "tool-desc-injection",
+    "version-match"
+  ]
+}

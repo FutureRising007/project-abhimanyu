@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://redteam-swarm/shared/finding.schema.json",
+  "title": "Finding",
+  "description": "The report unit. One row in Postgres `findings`. Discovery & proof only — never a fix/remediation field.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "scan_id", "type", "squad", "confidence", "location", "evidence"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1, "description": "UUID of the finding." },
+    "scan_id": { "type": "string", "minLength": 1, "description": "UUID of the owning scan." },
+    "type": { "type": "string", "minLength": 1, "description": "Attack/vuln type, e.g. 'jwt-alg-none', 'bola-cross-tenant'. Matches a playbook id." },
+    "squad": {
+      "type": "string",
+      "enum": ["Recon", "WebExploit", "Identity", "SaaSLogic", "AIGauntlet", "SupplyChain", "Synthesis"]
+    },
+    "confidence": {
+      "type": "string",
+      "enum": ["confirmed", "potential"],
+      "description": "confirmed = a non-LLM oracle verified it live. potential = located + evidenced, not yet live-exploited. Never a lesser/discarded tier."
+    },
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where the finding lives. host+endpoint for runtime; file+line for white-box.",
+      "properties": {
+        "host": { "type": ["string", "null"] },
+        "endpoint": { "type": ["string", "null"] },
+        "file": { "type": ["string", "null"] },
+        "line": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "description": "The proof: raw request/response pair, and/or a code snippet.",
+      "additionalProperties": true,
+      "properties": {
+        "request": { "type": ["string", "null"], "description": "Raw HTTP request as sent through the scope proxy." },
+        "response": { "type": ["string", "null"], "description": "Raw HTTP response." },
+        "snippet": { "type": ["string", "null"], "description": "Source-code snippet for white-box findings." },
+        "notes": { "type": ["string", "null"] }
+      }
+    },
+    "oracle_result": {
+      "type": ["object", "null"],
+      "description": "Output of the verification oracle that set the confidence.",
+      "additionalProperties": true,
+      "required": ["oracle", "verdict"],
+      "properties": {
+        "oracle": { "type": "string", "description": "Oracle id, e.g. 'forged-token-accept', 'multi-session-diff'." },
+        "verdict": { "type": "string", "enum": ["pass", "fail", "inconclusive"] },
+        "detail": { "type": ["string", "null"] }
+      }
+    },
+    "chain_id": { "type": ["string", "null"], "description": "UUID of the Finding graph node (nodes.id) anchoring this finding's kill-chain; null if not yet linked." },
+    "owasp_ref": { "type": ["string", "null"], "description": "OWASP/OWASP-ATLAS mapping, e.g. 'API2:2023-Broken Authentication'." },
+    "created_at": { "type": ["string", "null"], "format": "date-time" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "confidence": { "const": "confirmed" } },
+        "required": ["confidence"]
+      },
+      "then": {
+        "required": ["oracle_result"],
+        "properties": {
+          "oracle_result": {
+            "type": "object",
+            "required": ["oracle", "verdict"],
+            "properties": {
+              "oracle": {
+                "type": "string",
+                "enum": [
+                  "auth-success",
+                  "baas-exposure",
+                  "canary-echo",
+                  "dangling-claim",
+                  "error-signature",
+                  "file-marker",
+                  "forged-token-accept",
+                  "introspection-dump",
+                  "manifest-confusion",
+                  "marker-exfil",
+                  "multi-session-diff",
+                  "nhi-token",
+                  "reflection",
+                  "tenant-leak",
+                  "tool-desc-injection",
+                  "version-match"
+                ]
+              },
+              "verdict": { "const": "pass" }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

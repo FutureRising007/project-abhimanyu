@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://redteam-swarm/shared/job.schema.json",
+  "title": "Job",
+  "description": "A unit of work dispatched Go control-plane -> Python agent via the Redis stream `tasks:<squad>`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["scan_id", "node_id", "surface"],
+  "properties": {
+    "scan_id": { "type": "string", "description": "UUID of the owning scan." },
+    "node_id": { "type": "string", "description": "Attack-surface graph node this job targets." },
+    "surface": {
+      "type": "object",
+      "description": "The matched surface that triggered this job (endpoint, code sink, auth identity, etc.).",
+      "additionalProperties": true,
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["Host", "Endpoint", "CodeFile", "CodeSink", "AuthIdentity", "Secret", "AIEndpoint"]
+        },
+        "value": { "type": ["string", "null"] },
+        "tags": { "type": "array", "items": { "type": "string" }, "default": [] }
+      }
+    },
+    "playbook_hint": { "type": ["string", "null"], "description": "Optional playbook id the control-plane suggests; the agent may still choose." },
+    "budget": {
+      "type": "object",
+      "description": "Caps enforced by the control-plane circuit breakers.",
+      "additionalProperties": false,
+      "properties": {
+        "max_tokens": { "type": ["integer", "null"], "minimum": 0 },
+        "max_seconds": { "type": ["integer", "null"], "minimum": 0 },
+        "max_requests": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    }
+  }
+}

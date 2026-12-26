@@ -1,0 +1,13 @@
+[project]
+name = "rts-contracts"
+version = "0.0.1"
+description = "Python mirror of the AI Red-Team Swarm shared JSON contracts (finding/job/event)."
+requires-python = ">=3.12,<3.13"
+dependencies = ["pydantic>=2.6"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["rts_contracts"]
