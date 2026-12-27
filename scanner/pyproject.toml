@@ -1,0 +1,28 @@
+[project]
+name = "rts-scanner"
+version = "0.0.1"
+description = "Layer 1 scanner — deterministic recon + white-box code analysis + browser workers (zero-LLM)."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "rts-contracts",
+    "pydantic>=2.6",
+    "httpx>=0.27",
+    "asyncpg>=0.29",
+    "pyyaml>=6.0",
+    # Schema-aware recon: Playwright drives a headless-Chromium DOM crawl (SPA links/XHR)
+    # through the scope proxy; the katana crawler ships as a binary in the Docker image.
+    "playwright>=1.40",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+rts-contracts = { path = "../shared/py", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
