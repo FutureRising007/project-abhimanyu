@@ -71,9 +71,14 @@ services:
       REDIS_URL: ${COMPOSE_REDIS_URL:-redis://:${REDIS_PASSWORD:-rts_redis_dev_change_me}@redis:6379}
       POSTGRES_URL: ${COMPOSE_POSTGRES_URL:-postgres://${POSTGRES_USER:-rts}:${POSTGRES_PASSWORD:-rts_postgres_dev_change_me}@postgres:5432/${POSTGRES_DB:-redteam}?sslmode=disable}
       RTS_PLAYBOOKS_DIR: /playbooks   # mounted so the coverage scoreboard is complete
-      CORS_ALLOW_ORIGIN: ${CORS_ALLOW_ORIGIN:-http://localhost:3001}
+      CORS_ALLOW_ORIGIN: ${CORS_ALLOW_ORIGIN:-http://localhost:3001,http://127.0.0.1:3001}
       # Autonomous HTTP dispatch only enqueues jobs when real task workers run (CRIT-02).
       RTS_WORKERS_ENABLED: ${RTS_WORKERS_ENABLED:-0}
+      # POST /scans authorizes an approved target into the scope proxy at scan time. Needs the
+      # proxy URL + the shared admin token (same value as exploit-engine below). Token empty =
+      # runtime authorization disabled (fail closed); scope then comes from allowlist.yaml only.
+      SCOPE_PROXY_URL: http://exploit-engine:8081
+      SCOPE_ADMIN_TOKEN: ${SCOPE_ADMIN_TOKEN:-}
     ports:
       - "127.0.0.1:8080:8080"   # HTTP + WebSocket fan-out, loopback only
     volumes:
@@ -92,6 +97,9 @@ services:
     environment:
       REDIS_URL: ${COMPOSE_REDIS_URL:-redis://:${REDIS_PASSWORD:-rts_redis_dev_change_me}@redis:6379}
       SCOPE_ALLOWLIST_FILE: /scope/allowlist.yaml
+      # Shared secret that gates POST /__scope/allow (runtime target authorization). MUST match
+      # the control-plane's SCOPE_ADMIN_TOKEN. Empty = endpoint disabled (fail closed).
+      SCOPE_ADMIN_TOKEN: ${SCOPE_ADMIN_TOKEN:-}
     ports:
       - "127.0.0.1:8081:8081"   # scope proxy, loopback only
     volumes:
@@ -199,7 +207,7 @@ services:
         # Baked in at build time. /api uses frontend nginx's same-origin /api/ reverse
         # proxy to http://control-plane:8080/ (works locally AND behind a public tunnel
         # to frontend only — browser never needs direct access to port 8080).
-        # Empty ("") or missing ?scan=<id> shows the clearly-labelled DEMO fixture.
+        # Empty ("") limits the console to the clearly-labelled DEMO fixture (also at ?demo).
         VITE_CP_BASE: ${VITE_CP_BASE:-/api}
     container_name: rts-frontend
     ports:

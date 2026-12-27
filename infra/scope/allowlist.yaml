@@ -1,9 +1,12 @@
 # Scope allowlist — read by the Go scope proxy at boot.
-# THE single source of truth for what the swarm is allowed to touch.
+# THE single source of truth for what the swarm is allowed to touch AT BOOT.
 # An LLM hallucinating an out-of-scope host simply cannot reach it: the proxy drops it.
 #
-# Add ONLY hosts you are authorized to test. During dev/demo this is the local
-# Juice Shop target and the multi-tenant stub — nothing else.
+# You NO LONGER need to add a target here for every scan. When an operator submits a
+# target in the console and confirms authorization, the control-plane calls the proxy's
+# token-guarded POST /__scope/allow and the host enters scope for the running proxy
+# (see docs/SCAN_FLOW.md). This file now holds only the always-on dev/benchmark hosts
+# plus the never-allow hard-deny set below.
 
 allowed_hosts:
   - localhost
@@ -15,6 +18,8 @@ allowed_hosts:
   - vampi                   # erev0s/VAmPI self-hosted vulnerable API (generalization test target, own lab)
   - dpi-punk-spending-excited.trycloudflare.com
   - brokencrystals.com      # BrokenCrystals deliberately-vulnerable app (authorized benchmark target)
+  - dressing-numerous-visual-weapon.trycloudflare.com
+  - terrorist-malpractice-discipline-barbie.trycloudflare.com
 
 # Ports allowed per host (empty list = any port on an allowed host).
 # 8080 (control-plane) and 8081 (the proxy itself) are intentionally EXCLUDED so the proxy
@@ -25,3 +30,11 @@ allowed_ports: [80, 443, 3000, 3001, 5000]
 # Out-of-band callback host used by OOB oracles (SSRF, blind injection, JKU-SSRF).
 # The proxy permits egress to this collaborator host specifically.
 oob_callback_host: ""   # e.g. your interactsh / collaborator domain; empty = OOB oracles disabled
+
+# Hard deny — hosts that can NEVER enter scope, not via allowed_hosts and not via the
+# runtime allow endpoint. Checked before every allow decision, so an operator-approved
+# scan (or a hallucinated host) can never reach a MUST-NOT target. Keep public shared
+# demos and other people's targets here.
+never_allow_hosts:
+  - demo.owasp-juice.shop        # public shared Juice Shop demo — never swarm it
+  - wrongsecrets.onrender.com    # public shared WrongSecrets demo — never swarm it
