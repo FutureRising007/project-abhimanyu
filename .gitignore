@@ -1,0 +1,43 @@
+# --- secrets / env ---
+.env
+*.env
+!.env.example
+
+# --- Go ---
+/control-plane/bin/
+/exploit-engine/bin/
+*.exe
+*.test
+*.out
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+.uv/
+# uv.lock IS committed, on purpose, for reproducible builds.
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Node / Next.js ---
+node_modules/
+/frontend/.next/
+/frontend/out/
+/frontend/dist/
+npm-debug.log*
+
+# --- Docker / data ---
+*.pid
+
+# --- editors / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# --- scratch / scan output ---
+/tmp/
+*.log
+/scanner/output/
+/agents/reports/
