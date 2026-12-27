@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import re
 import sys
 from pathlib import Path
 from typing import Optional
 
-from rts_contracts import Surface
+from rts_contracts import Budget, Surface
 
 from . import db, recon
 from .config import load_config
@@ -37,6 +38,22 @@ from .llm import LLMError, LLMUnavailable
 from .render import console_summary, write_html
 
 _REPORTS = Path(__file__).resolve().parents[1] / "reports"
+_DEFAULT_LIMITS = Budget(max_seconds=90, max_tokens=16000, max_requests=32)
+
+
+def _query_param_names(raw: str) -> list[str]:
+    """Extract query-parameter NAMES from a 'path?a=..&b=..' string. The scanner records a
+    discovered parameter in the node value even when it is not lifted into attrs.query_params
+    (e.g. '/download?file=readme.md', '/?maptitle=map'); recovering it here lets the attack
+    tools inject into the REAL parameter instead of a Juice-Shop default."""
+    if not raw or "?" not in raw:
+        return []
+    names: list[str] = []
+    for pair in raw.split("?", 1)[1].split("&"):
+        k = pair.split("=", 1)[0].strip()
+        if k and k not in names:
+            names.append(k)
+    return names
 
 
 def _surface_from_node(entry: dict) -> Surface:
@@ -46,11 +63,19 @@ def _surface_from_node(entry: dict) -> Surface:
     kind = entry.get("kind") or "Endpoint"
     if kind not in ("Host", "Endpoint", "CodeFile", "CodeSink", "AuthIdentity", "Secret", "AIEndpoint"):
         kind = "Endpoint"
+    value = entry.get("value") or ""
+    raw_pathq = a.get("path") or value.split(" ", 1)[-1]
+    clean_path = raw_pathq.split("?", 1)[0]  # tools append '?<param>=<payload>' themselves
+    qparams = [str(q) for q in (a.get("query_params") or [])]
+    if not qparams:
+        # recon stores the discovered param in the node value / path — recover it so the
+        # attack tools aim at the target's real parameter, not a hardcoded default.
+        qparams = _query_param_names(value) or _query_param_names(raw_pathq)
     return Surface(
         kind=kind, value=entry.get("value"),
         tags=[str(t) for t in (a.get("tags") or [])],
-        method=a.get("method"), path=a.get("path") or (entry.get("value") or "").split(" ", 1)[-1],
-        query_params=[str(q) for q in (a.get("query_params") or [])],
+        method=a.get("method"), path=clean_path,
+        query_params=qparams,
         fields=[str(f) for f in (a.get("fields") or [])],
         identity_field=a.get("identity_field"), password_field=a.get("password_field"),
         source=a.get("source"),  # extra attr (Surface allows extra) — used only for ranking
@@ -140,8 +165,11 @@ def _compact_routes(surfaces: list[Surface], limit: int = 30) -> list[str]:
             continue
         seen.add(key)
         m = (str(s.method) + " ") if s.method else ""
+        # Surface the discovered parameter(s) so the agent can inject into the REAL param
+        # (e.g. 'GET /download?file= [file_param]') rather than guessing.
+        q = ("?" + "&".join(f"{p}=" for p in s.query_params)) if (s.query_params and "?" not in path) else ""
         tg = (" [" + ",".join(str(t) for t in s.tags[:4]) + "]") if s.tags else ""
-        out.append(f"{m}{path}{tg}")
+        out.append(f"{m}{path}{q}{tg}")
         if len(out) >= limit:
             break
     return out
@@ -166,12 +194,13 @@ def _norm_base(u: str) -> str:
 
 
 async def run(mode: str, playbook_id: str, scan_id: Optional[str] = None,
-              target: Optional[str] = None) -> int:
+              target: Optional[str] = None, *, budget: Budget | None = None) -> int:
     import uuid
 
     from .harness import validate_playbook_tools
 
     cfg = load_config()
+    budget = budget if budget is not None else _DEFAULT_LIMITS
     requested_mode = mode  # operator's original mode choice (auto/agent/direct) — MED-01
     if mode == "auto":
         mode = "agent" if cfg.has_llm else "direct"
@@ -282,22 +311,17 @@ async def run(mode: str, playbook_id: str, scan_id: Optional[str] = None,
             run_id = None
         try:
             result = await harness.run(pb, client, mode=mode, scan_id=scan_id, sink=sink,
-                                       surface=picked_surface)
-        except (LLMUnavailable, LLMError) as e:
-            # No LLM configured, OR a configured provider failed at runtime (429/404/401/
-            # 5xx/timeout). Either way, degrade to deterministic direct mode rather than
-            # hard-failing the scan ("never hard-fails"). Use a FRESH client so the direct
-            # run's exchange log starts at index 0 — the oracle's ex_index is an absolute
-            # index into result.exchanges, so it must not point into agent-era exchanges
-            # left in the old client's log (Rule 2.4).
-            print(f"[!] {e}\n[!] falling back to deterministic mode.")
-            fallback_reason = f"{type(e).__name__}: {str(e)[:300]}"
+                                       surface=picked_surface, budget=budget, run_id=run_id)
+        except LLMUnavailable:
+            # The harness raises LLMUnavailable during client setup only.
+            print("[!] No model client available at setup. Falling back to deterministic mode.")
+            fallback_reason = "provider_unavailable"
             # Use the RESOLVED base (scan's own target / --target), never cfg.target_base:
             # falling back to DEMO_TARGET_HOST here would attack a different host while
             # attributing its exchanges/findings to this scan.
             fb_client = ScopedClient(base, proxy=cfg.scope_proxy_url or None)
             result = await harness.run(pb, fb_client, mode="direct", scan_id=scan_id, sink=sink,
-                                       surface=picked_surface)
+                                       surface=picked_surface, budget=budget, run_id=run_id)
         actual_mode = result.mode
         if fallback_reason is None and actual_mode != mode:
             fallback_reason = f"mode changed from {mode} to {actual_mode} during run"
@@ -308,6 +332,7 @@ async def run(mode: str, playbook_id: str, scan_id: Optional[str] = None,
                 await sink.publish(make_event(
                     "status", f"agent:{pb.squad}",
                     {"phase": "mode_resolved", "playbook_id": pb.id, "mode": actual_mode,
+                     "run_id": run_id,
                      "requested_mode": requested_mode, "fallback_reason": fallback_reason,
                      "detail": (f"{pb.id}: mode {actual_mode} (requested {requested_mode})"
                                 + (f" — fallback: {fallback_reason}" if fallback_reason else ""))[:300]},
@@ -319,6 +344,23 @@ async def run(mode: str, playbook_id: str, scan_id: Optional[str] = None,
         for s in result.steps:
             print(f"  - {s}")
 
+        # Do not let an open-ended playbook with no direct_sequence masquerade as a clean
+        # "CONTROL HELD" completion when run in direct mode or after an LLM fallback.
+        if pb.open_ended and result.mode == "direct" and not pb.direct_sequence:
+            msg = "open-ended playbook requires --mode agent (no direct_sequence executed)"
+            if fallback_reason:
+                msg += f"; fallback after {fallback_reason}"
+            print(f"[x] {msg}", file=sys.stderr)
+            if run_id is not None:
+                try:
+                    await db.finish_playbook_run(
+                        conn, run_id, "error", detail=msg[:500], mode=actual_mode)
+                except Exception:  # noqa: BLE001
+                    pass
+            if created_here:
+                await db.set_scan_status(conn, scan_id, "failed")
+            return 2
+
         if pb.open_ended:
             # Open-ended run: the generic oracle battery proves every class the probes reached;
             # one finding per passing oracle (emit_findings applies the same 0-FP gate + dedup).
@@ -326,37 +368,53 @@ async def run(mode: str, playbook_id: str, scan_id: Optional[str] = None,
             for _oc in outcomes:
                 print(f"oracle {_oc.result.oracle} -> {_oc.result.verdict}: {_oc.result.detail}")
             emitted = await emit_findings(conn, scan_id, pb, result, outcomes, sink)
-            finding = emitted[0] if emitted else None
+            finding = (next((f for f in emitted if f.confidence == "confirmed"), None)
+                       or (emitted[0] if emitted else None))
+            this_count = len(emitted)
+            this_confirmed = sum(1 for f in emitted if f.confidence == "confirmed")
             run_verdict = ("pass" if any(o.result.verdict == "pass" for o in outcomes)
                            else "inconclusive" if any(o.result.verdict == "inconclusive" for o in outcomes)
                            else "fail")
-            print(f"open-ended: {len(emitted)} finding(s) from {len(outcomes)} reportable oracle(s)")
+            print(f"open-ended: {this_count} finding(s) ({this_confirmed} confirmed) from "
+                  f"{len(outcomes)} reportable oracle(s)")
         else:
             outcome = harness.verify(pb, result)
             print(f"oracle {outcome.result.oracle} -> {outcome.result.verdict}: {outcome.result.detail}")
             finding = await emit_finding(conn, scan_id, pb, result, outcome, sink)
+            this_count = 1 if finding is not None else 0
+            this_confirmed = 1 if (finding is not None and finding.confidence == "confirmed") else 0
             run_verdict = outcome.result.verdict
         # Close the run with its real outcome (budget stop vs clean completion + oracle verdict
         # + finding link). The scoreboard reads this to show CONTROL HELD rather than DORMANT.
+        completed = result.termination in ("completed", "concluded")
+        budget_stopped = result.termination in ("budget_stopped", "tool_budget_exhausted", "max_steps")
+        run_status = "completed" if completed else "budget_stopped" if budget_stopped else "error"
         if run_id is not None:
-            budget_stopped = any("budget_exceeded" in str(s) for s in result.steps)
-            detail_bits = []
-            if budget_stopped:
-                detail_bits.append("budget_exceeded")
-            if fallback_reason:
-                detail_bits.append(f"requested {requested_mode} -> {actual_mode}: {fallback_reason}")
             try:
                 await db.finish_playbook_run(
-                    conn, run_id, "budget_stopped" if budget_stopped else "completed",
-                    oracle_verdict=run_verdict,
+                    conn, run_id, run_status,
+                    oracle_verdict=run_verdict if completed or run_verdict == "pass" else "inconclusive",
                     finding_id=(str(finding.id) if finding else None),
-                    detail="; ".join(detail_bits)[:500],
+                    detail=json.dumps({"termination": result.termination,
+                                       "requested_mode": requested_mode, "fallback": fallback_reason}),
                     mode=actual_mode)
             except Exception:  # noqa: BLE001 — telemetry only
                 pass
+        try:
+            await sink.publish(make_event(
+                "status", f"agent:{pb.squad}",
+                {"phase": "run_finished", "playbook_id": pb.id, "run_id": run_id,
+                 "termination": result.termination, "mode": actual_mode},
+                scan_id,
+            ))
+        except Exception:  # noqa: BLE001 — telemetry only
+            pass
         if created_here:
             await db.set_scan_status(conn, scan_id, "done")
         if finding is None:
+            if not completed or run_verdict != "fail":
+                print(f"no finding; outcome incomplete ({result.termination}, oracle={run_verdict})")
+                return 2
             print("no findings" if pb.open_ended
                   else "no finding (oracle did not confirm or the control held)")
             return 1
@@ -369,22 +427,27 @@ async def run(mode: str, playbook_id: str, scan_id: Optional[str] = None,
         except Exception as re_err:  # noqa: BLE001 — findings are persisted; HTML is secondary
             print(f"[warn] HTML render failed (findings already persisted): {type(re_err).__name__}: {re_err}")
 
-        # Judge exit test by THIS run's finding, not historical confirmed rows from earlier
+        # Judge exit test by THIS run's finding(s), not historical confirmed rows from earlier
         # playbooks attached to the same scan_id.
-        is_confirmed = finding.confidence == "confirmed"
-        this_counts = 1
+        is_confirmed = this_confirmed > 0
         print(f"\nEXIT TEST: {'PASS' if is_confirmed else 'SOFT-PASS (potential only)'} "
-              f"— this run: {this_counts} finding ({finding.confidence}), scan total: {len(findings)} finding(s)")
+              f"— this run: {this_count} finding(s) ({this_confirmed} confirmed), "
+              f"scan total: {len(findings)} finding(s)")
         return 0
     except Exception as e:  # noqa: BLE001
         # Any failure (bad args, unknown tool/oracle, provider error, DB error) exits 2
         # (distinct from 1 = clean "no finding / control held"). Only mark shared scan
         # 'failed' when this run owns its status (created it) and DB is connected.
-        print(f"[x] scan failed: {type(e).__name__}: {e}")
+        if isinstance(e, LLMError):
+            print("[x] scan failed: provider request failed")
+        else:
+            print(f"[x] scan failed: {type(e).__name__}: {e}")
         if conn is not None and run_id is not None:
             try:
                 await db.finish_playbook_run(
-                    conn, run_id, "error", detail=f"{type(e).__name__}: {str(e)[:300]}")
+                    conn, run_id, "error",
+                    detail=json.dumps({"termination": "provider_error" if isinstance(e, LLMError) else "run_error",
+                                       "requested_mode": requested_mode, "error_type": type(e).__name__}))
             except Exception:  # noqa: BLE001 — failure recording must not mask the original error
                 pass
         if conn is not None and scan_id and created_here:
@@ -395,7 +458,7 @@ async def run(mode: str, playbook_id: str, scan_id: Optional[str] = None,
         if sink is not None and scan_id:
             try:
                 await sink.publish(make_event(
-                    "error", f"scan:{scan_id}", {"error": f"{type(e).__name__}: {e}"}, scan_id))
+                    "error", f"scan:{scan_id}", {"error": type(e).__name__, "run_id": run_id}, scan_id))
             except Exception:  # noqa: BLE001
                 pass
         return 2
@@ -462,10 +525,16 @@ def main() -> None:
                          "then DEMO_TARGET_HOST)")
     ap.add_argument("--finalize", default=None, metavar="SCAN_UUID",
                     help="set a shared sweep scan status='done' (finished_at=now()) and exit")
+    ap.add_argument("--max-seconds", type=int, default=_DEFAULT_LIMITS.max_seconds)
+    ap.add_argument("--max-tokens", type=int, default=_DEFAULT_LIMITS.max_tokens)
+    ap.add_argument("--max-requests", type=int, default=_DEFAULT_LIMITS.max_requests)
     args = ap.parse_args()
     if args.finalize:
         sys.exit(asyncio.run(finalize_scan(args.finalize)))
-    sys.exit(asyncio.run(run(args.mode, args.playbook, args.scan_id, args.target)))
+    if min(args.max_seconds, args.max_tokens, args.max_requests) < 1:
+        ap.error("run limits must be positive")
+    budget = Budget(max_seconds=args.max_seconds, max_tokens=args.max_tokens, max_requests=args.max_requests)
+    sys.exit(asyncio.run(run(args.mode, args.playbook, args.scan_id, args.target, budget=budget)))
 
 
 if __name__ == "__main__":

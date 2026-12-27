@@ -114,12 +114,20 @@ def test_offensive_role_never_falls_back_to_openai():
 
 
 def test_offensive_role_prefers_open_weight_before_haiku():
-    # With only a Groq key, exploit_deep falls back to open-weight gpt-oss-20b on Groq,
-    # NOT to claude-haiku (which is the final net, reached only if nothing open-weight is keyed).
-    cfg = _cfg(groq_key="g", anthropic_key="sk-ant")
+    # With DeepInfra + Anthropic keys, exploit_deep falls back to open-weight DeepSeek on
+    # DeepInfra, NOT to claude-haiku (final net only).
+    cfg = _cfg(deepinfra_key="di", anthropic_key="sk-ant")
     client = make_client("exploit_deep", cfg)
     assert client.__class__.__name__ == "_OpenAIClient"
-    assert client._model == "openai/gpt-oss-20b"
+    assert client._model == "deepseek-ai/DeepSeek-V3"
+
+
+def test_offensive_fallbacks_exclude_gpt_oss_and_flint():
+    for role, chain in routing.OFFENSIVE_FALLBACKS.items():
+        for gw, model in chain:
+            assert "gpt-oss-20b" not in model, f"{role} still lists gpt-oss-20b on {gw}"
+            assert "flint" not in model, f"{role} still lists dead flint slug on {gw}"
+    assert routing.GATEWAY_DEFAULT_MODEL["openrouter"] == "deepseek/deepseek-v4.1-flash-1214"
 
 
 def test_exploit_fast_primary_is_openrouter_deepseek():

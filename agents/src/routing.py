@@ -68,31 +68,32 @@ ROLE_DEFAULTS: dict[str, tuple[str, str]] = {
     # fits the whole scan, non-refusing, ~$0.02/$0.10 per 1M. Native Anthropic fallback
     # stays claude-haiku-5-5 (config.anthropic_fallback_model) when no gateway key is set.
     "synth": ("openrouter", "deepseek/deepseek-v4.1-flash-1214"),
+    # Multi-step campaign orchestrator (docs §4.2): plans a chain of findings across squads in
+    # one open-ended run. A capable, non-refusing, large-context model; same offensive-fallback
+    # chain as exploit_deep. Env-overridable (RTS_COMMANDER_GATEWAY / RTS_COMMANDER_MODEL). The
+    # oracle battery still mints every `confirmed` — the commander widens what is attempted, not
+    # what counts as proven.
+    "commander": ("openrouter", "deepseek/deepseek-v4.1-flash-1214"),
 }
 
-# Offensive roles must NOT fall back to a REFUSING proprietary model before every
-# open-weight option is exhausted: a frontier model (OpenAI, or Anthropic to a lesser
-# degree) can refuse an authorized attack and break the scan mid-run. So these roles get
-# an explicit, model-level fallback chain (gateway, model) instead of the gateway-order one:
-# open-weight first, claude-haiku-5-5 only as the FINAL net, and OpenAI/Gemini removed
-# entirely (gpt-* refuses; gemini-2.0-flash is deprecated). First keyed gateway wins; an
-# entry on a role's own (unkeyed) primary gateway is skipped. Each model id is verified live.
+# Offensive roles use an explicit model-level fallback chain (gateway, model) instead of the
+# gateway-order one: open-weight DeepSeek first, claude-haiku-5-5 only as the final net.
+# Groq gpt-oss-20b is intentionally excluded because its harmony <|channel|> markers corrupt
+# tool-call names on Groq's OpenAI-compat API (every agent tool call 400s). Dead OpenRouter
+# slug recursive/flint-v1.1:free is also removed. OpenAI/Gemini are excluded (deprecated /
+# unsuited defaults). First keyed gateway wins; entries matching an unkeyed primary are skipped.
 _OFFENSIVE_FALLBACK_OPENROUTER_PRIMARY: list[tuple[str, str]] = [
-    ("openrouter", "nvidia/nemotron-3.5-lightning"),  # no-op for OpenRouter-primary roles
-    ("groq", "openai/gpt-oss-20b"),                    #   (OpenRouter key is the missing one).
-                                                       # Last-ditch connectivity only: gpt-oss
-                                                       # tool-calling is broken on Groq (harmony
-                                                       # leak) -> in agent mode it 400s and the
-                                                       # harness degrades to direct.
-    ("openrouter", "recursive/flint-v1.1:free"),      # kept for env-repointed primaries
-    ("anthropic", "claude-haiku-5-5"),                 # final net only
+    ("openrouter", "deepseek/deepseek-v4.1-flash-1214"),  # used when primary was env-repointed away from openrouter
+    ("deepinfra", "deepseek-ai/DeepSeek-V3"),             # open-weight DeepSeek fallback (clean tool calling)
+    ("anthropic", "claude-haiku-5-5"),                    # final net only
 ]
 OFFENSIVE_FALLBACKS: dict[str, list[tuple[str, str]]] = {
     "exploit_deep": _OFFENSIVE_FALLBACK_OPENROUTER_PRIMARY,
     "code_audit": _OFFENSIVE_FALLBACK_OPENROUTER_PRIMARY,
-    # exploit_fast now shares DeepSeek-primary routing (gpt-oss-20b dropped as primary), so its
-    # fallback is the same OpenRouter-primary chain as exploit_deep/code_audit.
+    # exploit_fast shares DeepSeek-primary routing, so it uses the same fallback chain.
     "exploit_fast": _OFFENSIVE_FALLBACK_OPENROUTER_PRIMARY,
+    # the campaign orchestrator shares the offensive (non-refusing) fallback chain.
+    "commander": _OFFENSIVE_FALLBACK_OPENROUTER_PRIMARY,
 }
 
 
@@ -143,7 +144,7 @@ class ResolvedModel:
 GATEWAY_DEFAULT_MODEL: dict[str, str] = {
     "anthropic": "claude-haiku-5-5",
     "openai": "gpt-4o-mini",
-    "openrouter": "openai/gpt-oss-20b",
+    "openrouter": "deepseek/deepseek-v4.1-flash-1214",
     "groq": "openai/gpt-oss-20b",
     "deepinfra": "deepseek-ai/DeepSeek-V3",
     "google": "gemini-2.0-flash",

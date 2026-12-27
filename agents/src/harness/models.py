@@ -56,6 +56,9 @@ class Playbook(BaseModel):
     objective: str                              # what the agent is trying to establish
     framing: Optional[str] = None               # extra legitimate context (lab/authorization)
     tools: list[str] = Field(default_factory=list)   # toolbox tool names exposed to the LLM
+    # Optional model-role override (e.g. "commander"); when unset the squad's role is used.
+    # Python-only; it never changes the cross-language Squad enum or the proof path.
+    role: Optional[str] = None
 
     # deterministic fallback path. Required non-empty for a normal playbook (0-step runs never
     # load); may be empty for an open_ended agent-only playbook (enforced in _mode_consistency).

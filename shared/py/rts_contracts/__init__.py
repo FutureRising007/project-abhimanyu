@@ -51,7 +51,7 @@ def constants() -> dict[str, Any]:
 # --- enums / labels -------------------------------------------------------
 
 Confidence = Literal["confirmed", "potential"]
-Squad = Literal["Recon", "WebExploit", "Identity", "SaaSLogic", "AIGauntlet", "SupplyChain", "Synthesis"]
+Squad = Literal["Recon", "WebExploit", "Identity", "SaaSLogic", "AIGauntlet", "SupplyChain", "Synthesis", "Exposure"]
 
 
 class EventKind(str, Enum):

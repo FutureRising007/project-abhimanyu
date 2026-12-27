@@ -413,20 +413,30 @@ def register_exposure_tools(toolbox: Toolbox) -> None:
         except Exception:  # noqa: BLE001
             pass
 
-        # Build request targets: discovered (path_with_query, param) first with that param's
-        # value replaced by sentinel (other query params preserved), then generic fallbacks.
-        combos: list[tuple[str, str, str]] = []  # (base_path, query_overrides, url)
+        # Reserve at least 4 slots for generic (path, param) fallbacks so 12 benign
+        # discovered links on '/' (e.g. ?to=, ?link=) never starve /login?redirect=.
+        fallback_combos = [
+            (p, q, p + ("&" if "?" in p else "?") + urlencode({q: sentinel}))
+            for p in paths for q in params
+        ]
+        disc_combos: list[tuple[str, str, str]] = []
         from urllib.parse import parse_qsl
 
         for pq, prm in discovered:
             path_only, qs = pq.split("?", 1)
             pairs = [(k, sentinel if k == prm else v) for k, v in parse_qsl(qs, keep_blank_values=True)]
-            combos.append((path_only, prm, path_only + "?" + urlencode(pairs)))
-        for p, q in ((p, q) for p in paths for q in params):
-            combos.append((p, q, p + ("&" if "?" in p else "?") + urlencode({q: sentinel})))
+            disc_combos.append((path_only, prm, path_only + "?" + urlencode(pairs)))
 
         # Hard bound: <= 12 requests per tool invocation (no fuzzing).
-        bounded = combos[:12]
+        seen_u: set[str] = set()
+        bounded: list[tuple[str, str, str]] = []
+        for item in disc_combos[:8] + fallback_combos:
+            if item[2] in seen_u:
+                continue
+            seen_u.add(item[2])
+            bounded.append(item)
+            if len(bounded) >= 12:
+                break
         for p, q, u in bounded:
             before = len(ctx.client.log)
             try:

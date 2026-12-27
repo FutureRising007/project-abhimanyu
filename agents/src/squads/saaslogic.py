@@ -162,6 +162,8 @@ def register_saaslogic_tools(tb: Toolbox) -> None:
             r, _ = await ctx.client.get(path)
             text = r.text
             status = r.status_code
+        except (ScopeProxyRequiredError, OffScopeURLError):
+            raise  # fail closed on scope/proxy policy errors — never swallow into found=False
         except Exception as e:  # noqa: BLE001
             ctx.blackboard["baas"] = {"found": False, "error": str(e)}
             return {"found": False}
@@ -225,8 +227,20 @@ def register_saaslogic_tools(tb: Toolbox) -> None:
 
         plant_ok = (isinstance(plant_status, int) and not isinstance(plant_status, bool)
                     and 200 <= plant_status < 300)
-        has_marker = any(isinstance(p, dict) and _same_id(p.get("id"), product_id)
-                         for p in products)
+        def _item_matches_marker(p: Any) -> bool:
+            if not isinstance(p, dict) or not _same_id(p.get("id"), product_id):
+                return False
+            # When the server exposes the planted quantity (direct or Juice-Shop nested
+            # BasketItem.quantity), require it to match too so a pre-existing item with the
+            # same product_id and different quantity cannot false-positive.
+            item_qty = p.get("quantity")
+            if item_qty is None and isinstance(p.get("BasketItem"), dict):
+                item_qty = p["BasketItem"].get("quantity")
+            if item_qty is not None:
+                return _same_id(item_qty, qty)
+            return True
+
+        has_marker = any(_item_matches_marker(p) for p in products)
         visible = bool(status == 200 and plant_ok and identity_ok and has_marker)
         ctx.blackboard["tenant"] = {
             "marker": product_id, "plant_status": plant_status, "visible": visible,

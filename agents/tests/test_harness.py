@@ -2,13 +2,18 @@
 so the mechanics are verified without any network or LLM."""
 from __future__ import annotations
 
+import asyncio
+import json
+from types import SimpleNamespace
+
+import httpx
 import pytest
-from rts_contracts import OracleResult
+from rts_contracts import Budget, OracleResult
 from src.harness import GenericHarness, Playbook, Toolbox
 from src.harness.events import InMemoryEventSink
 from src.harness.oracles import ORACLES, OracleContext, OracleOutcome
 from src.httpc import OffScopeURLError, ScopedClient, ScopeProxyRequiredError
-from src.llm import AssistantTurn, ToolCall
+from src.llm import AssistantTurn, LLMError, ToolCall
 
 
 # --- fakes ---------------------------------------------------------------- #
@@ -253,6 +258,115 @@ async def test_agent_zero_budget_means_uncapped():
                       budget=Budget(max_tokens=0, max_requests=0, max_seconds=0))
     assert res.narrative == "ok"
     assert not any("budget_exceeded" in s for s in res.steps)
+
+
+@pytest.mark.parametrize("turn", [
+    AssistantTurn(text="private refusal", refused=True, tool_calls=[ToolCall("1", "ping", {})]),
+    AssistantTurn(text="", stop_reason="content_filter"),
+])
+async def test_provider_refusal_stops_without_tools_or_followup(turn):
+    llm = FakeLLM([turn])
+    sink = InMemoryEventSink()
+    result = await GenericHarness(_toolbox()).run(
+        _playbook(), SimpleNamespace(log=[]), llm_client=llm, sink=sink)
+    assert result.termination == "provider_refused"
+    assert "pinged" not in result.blackboard and llm.i == 1
+    assert all("private refusal" not in event.model_dump_json() for event in sink.events)
+
+
+async def test_request_cap_stops_inside_tool_and_skips_followup():
+    toolbox = _toolbox()
+    sent = []
+
+    @toolbox.tool("ping", "Reads a fixture", {"type": "object"})
+    async def ping(ctx, _args):
+        await ctx.client.get("/fixture")
+        await ctx.client.get("/fixture")
+        return {"ok": True}
+
+    def respond(request):
+        sent.append(request.url.path)
+        return httpx.Response(200, text="fixture")
+
+    llm = FakeLLM([AssistantTurn(text="", tool_calls=[ToolCall("1", "ping", {})])])
+    client = ScopedClient("http://fixture.invalid", proxy="http://proxy.invalid",
+                          transport=httpx.MockTransport(respond))
+    try:
+        result = await GenericHarness(toolbox).run(
+            _playbook(), client, llm_client=llm, budget=Budget(max_requests=1))
+    finally:
+        await client.aclose()
+    assert sent == ["/fixture"] and len(result.exchanges) == 1
+    assert result.termination == "budget_stopped" and llm.i == 1
+
+
+async def test_tool_deadline_cancels_work_without_followup():
+    toolbox = _toolbox()
+
+    @toolbox.tool("ping", "Reads a fixture", {"type": "object"})
+    async def ping(ctx, _args):
+        await asyncio.sleep(2)
+        ctx.blackboard["finished"] = True
+        return {"ok": True}
+
+    llm = FakeLLM([AssistantTurn(text="", tool_calls=[ToolCall("1", "ping", {})])])
+    result = await GenericHarness(toolbox).run(
+        _playbook(), SimpleNamespace(log=[]), llm_client=llm,
+        budget=SimpleNamespace(max_seconds=0.05))
+    assert result.termination == "budget_stopped" and llm.i == 1
+    assert "finished" not in result.blackboard
+
+
+async def test_tool_call_ceiling_skips_followup():
+    llm = FakeLLM([AssistantTurn(text="", tool_calls=[ToolCall(str(i), "ping", {}) for i in range(9)])])
+    result = await GenericHarness(_toolbox()).run(
+        _playbook(), SimpleNamespace(log=[]), llm_client=llm, max_steps=2)
+    assert result.termination == "tool_budget_exhausted" and llm.i == 1
+
+
+async def test_provider_failure_after_tool_keeps_partial_result():
+    class BrokenModel(FakeLLM):
+        def send_tool_results(self, results):
+            raise LLMError("fixture provider failure")
+
+    llm = BrokenModel([AssistantTurn(text="", tool_calls=[ToolCall("1", "ping", {})])])
+    result = await GenericHarness(_toolbox()).run(_playbook(), SimpleNamespace(log=[]), llm_client=llm)
+    assert result.termination == "provider_error"
+    assert result.blackboard["pinged"]
+
+
+async def test_schema_and_data_boundaries():
+    secret = "synthetic credential"
+    received = []
+    toolbox = Toolbox()
+
+    @toolbox.tool("ping", "Reads a fixture", {"type": "object", "required": ["name"],
+                                             "properties": {"name": {"type": "string"}}})
+    async def ping(ctx, args):
+        received.append(args)
+        return {"secret": secret, "body": "x" * 17000}
+
+    class CapturingModel(FakeLLM):
+        def send_tool_results(self, results):
+            self.replies = [json.loads(result.content) for result in results]
+            return super().send_tool_results(results)
+
+    llm = CapturingModel([
+        AssistantTurn(text=secret, tool_calls=[
+            ToolCall("1", "ping", {"name": 123}),
+            ToolCall("2", "ping", {"name": "fixture"}),
+        ]),
+        AssistantTurn(text="", stop_reason="content_filter"),
+    ])
+    sink = InMemoryEventSink()
+    await GenericHarness(toolbox).run(
+        _playbook(), SimpleNamespace(log=[]), llm_client=llm, sink=sink,
+        surface=SimpleNamespace(path=secret), run_id="fixture-run")
+    assert received == [{"name": "fixture"}]
+    assert llm.replies == [{"error": "invalid arguments"}, {"ok": True}]
+    assert secret not in llm.started[0]
+    assert all(secret not in event.model_dump_json() for event in sink.events)
+    assert all(event.data["run_id"] == "fixture-run" for event in sink.events if isinstance(event.data, dict))
 
 
 def test_resolve_args_nested_ref_and_bad_path():

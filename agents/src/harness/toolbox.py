@@ -27,9 +27,12 @@ class ToolContext:
     surface: Optional[Any] = None
     # Mutable run-budget accounting state (set by the harness); None when unbudgeted.
     budget_state: Optional[Any] = None
+    run_id: Optional[str] = None
 
     async def emit(self, kind: str, data: Any) -> None:
         if self.sink is not None:
+            if self.run_id and isinstance(data, dict):
+                data = {**data, "run_id": self.run_id}
             await self.sink.publish(make_event(kind, self.actor, data, self.scan_id))
 
 

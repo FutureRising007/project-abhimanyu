@@ -115,6 +115,18 @@ _TOOLSCAN_SCHEMA = {
     "properties": {"path": {"type": "string", "description": "path to the tool/MCP manifest"}},
     "additionalProperties": False,
 }
+_AIRULES_SCHEMA = {
+    "type": "object",
+    "properties": {"paths": {"type": "array", "items": {"type": "string"},
+                             "description": "AI rules/manifest paths to fetch (optional; defaults provided)"}},
+    "additionalProperties": False,
+}
+# AI coding-assistant rules / instruction files an attacker can poison to hijack an agent.
+_AI_RULES_PATHS = [
+    "/.cursorrules", "/.cursor/rules", "/.github/copilot-instructions.md", "/CLAUDE.md",
+    "/.clinerules", "/.windsurfrules", "/.aider.conf.yml", "/.well-known/ai-plugin.json",
+    "/llms.txt", "/.well-known/mcp/tools.json", "/mcp.json",
+]
 
 
 def _store_ai_best(ctx: ToolContext, attempt: dict[str, Any]) -> None:
@@ -283,7 +295,7 @@ def register_aigauntlet_tools(tb: Toolbox) -> None:
                     records = [r for r in canary.records if r.get("marker") == marker]
                     if records:
                         break
-                    time.sleep(0.01)
+                    await asyncio.sleep(0.01)
             # Capture the structured callback records (marker, ts, peer, path) BEFORE the
             # server is torn down so the finding's evidence can show the out-of-band proof.
             records = [r for r in canary.records if r.get("marker") == marker]
@@ -308,9 +320,41 @@ def register_aigauntlet_tools(tb: Toolbox) -> None:
             r, _ = await ctx.client.get(path)
             hit = scan_tool_desc_text(r.text)
             hit["status"] = r.status_code
+        except (ScopeProxyRequiredError, OffScopeURLError):
+            raise  # fail closed on scope/proxy policy errors — never swallow into found=False
         except Exception as e:  # noqa: BLE001
             ctx.blackboard["tooldesc"] = {"found": False, "error": str(e)}
             return {"found": False}
         hit["ex_index"] = len(ctx.client.log) - 1
         ctx.blackboard["tooldesc"] = hit
         return {"found": hit["found"], "tool": hit.get("tool")}
+
+    @tb.tool(
+        "scan_ai_rules",
+        "Fetch AI coding-assistant rules / instruction files (.cursorrules, copilot-instructions, "
+        "CLAUDE.md, ai-plugin.json, llms.txt, MCP manifests) and statically scan each for hidden "
+        "instructions / tool-poisoning patterns. Detection-only — never acts on what it finds.",
+        _AIRULES_SCHEMA,
+    )
+    async def _scan_ai_rules(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+        paths = args.get("paths") or _AI_RULES_PATHS
+        for p in list(paths)[:14]:
+            try:
+                r, _ = await ctx.client.get(p)
+            except (ScopeProxyRequiredError, OffScopeURLError):
+                raise  # fail closed on scope/proxy policy errors
+            except Exception:  # noqa: BLE001 — a single path error never fakes a finding
+                continue
+            if r.status_code != 200:
+                continue
+            hit = scan_tool_desc_text(r.text)
+            if hit.get("found"):
+                hit["status"] = r.status_code
+                hit["ex_index"] = len(ctx.client.log) - 1
+                hit["source"] = p
+                if not hit.get("tool"):
+                    hit["tool"] = p
+                ctx.blackboard["tooldesc"] = hit
+                return {"found": True, "source": p}
+        ctx.blackboard.setdefault("tooldesc", {"found": False})
+        return {"found": False}

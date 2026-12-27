@@ -1,6 +1,6 @@
 {
   "description": "Canonical names shared by Go and Python so neither side drifts. Redis stream names, squads, oracle ids, confidence labels.",
-  "squads": ["Recon", "WebExploit", "Identity", "SaaSLogic", "AIGauntlet", "SupplyChain", "Synthesis"],
+  "squads": ["Recon", "WebExploit", "Identity", "SaaSLogic", "AIGauntlet", "SupplyChain", "Synthesis", "Exposure"],
   "confidence_labels": ["confirmed", "potential"],
   "streams": {
     "job_stream_prefix": "tasks:",
@@ -10,7 +10,8 @@
       "Identity": "tasks:identity",
       "SaaSLogic": "tasks:saas_logic",
       "AIGauntlet": "tasks:ai_redteam",
-      "SupplyChain": "tasks:supply_chain"
+      "SupplyChain": "tasks:supply_chain",
+      "Exposure": "tasks:exposure"
     },
     "event_stream_template": "events:scan:{scan_id}"
   },
@@ -19,19 +20,45 @@
   "oracle_ids": [
     "auth-success",
     "baas-exposure",
+    "blind-sqli",
     "canary-echo",
+    "csrf-missing",
     "dangling-claim",
+    "directory-listing",
+    "dom-xss",
     "error-signature",
+    "excessive-exposure",
+    "exposed-config",
+    "exposed-dotenv",
+    "exposed-vcs",
     "file-marker",
     "forged-token-accept",
+    "insecure-cookies",
     "introspection-dump",
+    "jwt-weak-secret",
+    "known-cve-js",
+    "limit-overrun",
     "manifest-confusion",
     "marker-exfil",
+    "mass-assignment",
+    "missing-security-headers",
     "multi-session-diff",
     "nhi-token",
+    "no-rate-limit",
+    "open-cors",
+    "open-redirect",
+    "padding-oracle",
+    "predictable-token",
+    "priv-function-access",
     "reflection",
+    "sensitive-config",
+    "ssrf-oob",
+    "ssti-eval",
     "tenant-leak",
     "tool-desc-injection",
+    "upload-accepted",
+    "value-tamper",
+    "verbose-error",
     "version-match"
   ]
 }

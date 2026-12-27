@@ -84,6 +84,7 @@ class AssistantTurn:
     tool_calls: list[ToolCall] = field(default_factory=list)
     usage: Optional[dict] = None       # {input_tokens, output_tokens, total_tokens} when known
     stop_reason: Optional[str] = None  # stop/length/tool_use/... for truncation detection
+    refused: bool = False
 
     @property
     def wants_tools(self) -> bool:
@@ -112,16 +113,35 @@ def _dedup_calls(calls: list[ToolCall]) -> list[ToolCall]:
     return out
 
 
+class _TurnLimits:
+    _turn_timeout: Optional[float] = None
+    _turn_tokens: Optional[int] = None
+
+    def limit_turn(self, seconds: Optional[float], tokens: Optional[int]) -> None:
+        self._turn_timeout = seconds
+        self._turn_tokens = tokens
+
+    def _request_client(self):
+        if self._turn_timeout is None:
+            return self._c
+        return self._c.with_options(timeout=min(self._request_timeout, self._turn_timeout),
+                                    max_retries=0)
+
+    def _output_limit(self) -> int:
+        return min(self._max_tokens, self._turn_tokens or self._max_tokens)
+
+
 # --------------------------------------------------------------------------- #
 #  Anthropic                                                                   #
 # --------------------------------------------------------------------------- #
-class _AnthropicClient:
+class _AnthropicClient(_TurnLimits):
     def __init__(self, model: str, api_key: str, max_tokens: Optional[int] = None,
                  timeout: Optional[float] = None, max_retries: Optional[int] = None):
         # Bind runtime knobs at construction (not import) so env/monkeypatch is honoured.
         self._max_tokens = (max_tokens if max_tokens is not None
                             else _env_int("RTS_LLM_MAX_TOKENS", 4096, 1, 64000))
         to = timeout if timeout is not None else _env_float("RTS_LLM_TIMEOUT_S", 60.0, 1.0, 600.0)
+        self._request_timeout = to
         mr = max_retries if max_retries is not None else _env_int("RTS_LLM_MAX_RETRIES", 1, 0, 10)
         try:
             import anthropic
@@ -146,8 +166,8 @@ class _AnthropicClient:
 
     def _create(self) -> AssistantTurn:
         try:
-            resp = self._c.messages.create(
-                model=self._model, max_tokens=self._max_tokens,
+            resp = self._request_client().messages.create(
+                model=self._model, max_tokens=self._output_limit(),
                 system=self._system, tools=self._tools, tool_choice=self._tool_choice,
                 messages=self._messages,
             )
@@ -183,8 +203,9 @@ class _AnthropicClient:
                 inp = getattr(u, "input_tokens", 0) or 0
                 out = getattr(u, "output_tokens", 0) or 0
                 usage = {"input_tokens": inp, "output_tokens": out, "total_tokens": inp + out}
+            stop_reason = getattr(resp, "stop_reason", None)
             return AssistantTurn(text=text, tool_calls=_dedup_calls(calls), usage=usage,
-                                 stop_reason=getattr(resp, "stop_reason", None))
+                                 stop_reason=stop_reason, refused=stop_reason == "refusal")
         except LLMError:
             raise
         except Exception as e:  # noqa: BLE001 — a malformed response must not crash the scan
@@ -208,13 +229,14 @@ class _AnthropicClient:
 # --------------------------------------------------------------------------- #
 #  OpenAI                                                                      #
 # --------------------------------------------------------------------------- #
-class _OpenAIClient:
+class _OpenAIClient(_TurnLimits):
     def __init__(self, model: str, api_key: str, max_tokens: Optional[int] = None,
                  base_url: Optional[str] = None, timeout: Optional[float] = None,
                  max_retries: Optional[int] = None):
         self._max_tokens = (max_tokens if max_tokens is not None
                             else _env_int("RTS_LLM_MAX_TOKENS", 4096, 1, 64000))
         to = timeout if timeout is not None else _env_float("RTS_LLM_TIMEOUT_S", 60.0, 1.0, 600.0)
+        self._request_timeout = to
         mr = max_retries if max_retries is not None else _env_int("RTS_LLM_MAX_RETRIES", 1, 0, 10)
         try:
             import openai
@@ -241,11 +263,11 @@ class _OpenAIClient:
 
     def _create(self) -> AssistantTurn:
         try:
-            resp = self._c.chat.completions.create(
+            resp = self._request_client().chat.completions.create(
                 model=self._model, messages=self._messages,
                 tools=self._tools or None,
                 tool_choice=self._tool_choice if self._tools else None,
-                max_tokens=self._max_tokens,
+                max_tokens=self._output_limit(),
             )
         except self._openai.OpenAIError as e:  # 4xx/5xx/connection/timeout
             raise LLMError(f"openai call failed: {type(e).__name__}: {e}") from e
@@ -283,12 +305,11 @@ class _OpenAIClient:
                 usage = {"input_tokens": getattr(u, "prompt_tokens", 0) or 0,
                          "output_tokens": getattr(u, "completion_tokens", 0) or 0,
                          "total_tokens": getattr(u, "total_tokens", 0) or 0}
-            # A refusal-only response has content=None and refusal="<text>" — surface the
-            # refusal text so the harness treats it as a (non-tool) model reply, not blank.
             refusal_txt = getattr(msg, "refusal", None) or ""
-            text_out = content_txt or refusal_txt
-            return AssistantTurn(text=text_out, tool_calls=_dedup_calls(calls),
-                                 usage=usage, stop_reason=getattr(choice, "finish_reason", None))
+            stop_reason = getattr(choice, "finish_reason", None)
+            return AssistantTurn(text=content_txt, tool_calls=_dedup_calls(calls),
+                                 usage=usage, stop_reason=stop_reason,
+                                 refused=bool(refusal_txt) or stop_reason in ("content_filter", "refusal"))
         except LLMError:
             raise
         except Exception as e:  # noqa: BLE001 — a malformed response must not crash the scan
@@ -325,8 +346,7 @@ def make_client(role: str, cfg: Optional[Config] = None):
         return _OpenAIClient(rm.model, rm.api_key, base_url=rm.base_url)
 
     # Offensive roles (exploit_fast/exploit_deep/code_audit): explicit model-level fallback
-    # that stays on open-weight models and never reaches a REFUSING proprietary before the
-    # final claude-haiku-5-5 net (OpenAI/Gemini removed). First keyed gateway wins.
+    # chain preferring DeepSeek open-weight models before the final claude-haiku-5-5 net.
     offensive = OFFENSIVE_FALLBACKS.get(rm.role)
     if offensive is not None:
         tried: list[str] = []
@@ -334,9 +354,15 @@ def make_client(role: str, cfg: Optional[Config] = None):
             key = cfg.gateway_key(gw_name)
             if not key or gw_name == rm.gateway:
                 continue
-            tried.append(f"{gw_name}:{model}")
-            # Honour ANTHROPIC_FALLBACK_MODEL for the final net; otherwise use the listed id.
-            m = (cfg.anthropic_fallback_model or model) if gw_name == "anthropic" else model
+            # Honour provider fallback model env overrides (e.g. ANTHROPIC_FALLBACK_MODEL,
+            # DEEPINFRA_FALLBACK_MODEL, OPENROUTER_FALLBACK_MODEL); otherwise use the listed id.
+            if gw_name == "anthropic":
+                m = cfg.anthropic_fallback_model or model
+            elif gw_name in ("deepinfra", "openrouter"):
+                m = default_model_for_gateway(gw_name) or model
+            else:
+                m = model
+            tried.append(f"{gw_name}:{m}")
             try:
                 if gw_name == "anthropic":
                     return _AnthropicClient(m, key)
@@ -345,14 +371,14 @@ def make_client(role: str, cfg: Optional[Config] = None):
                 continue
         raise LLMUnavailable(
             f"No key for offensive role '{role}' primary gateway '{rm.gateway}', and no "
-            f"open-weight fallback could be built (tried: {tried or 'none configured'}). "
-            f"Set OPENROUTER_API_KEY / GROQ_API_KEY (or ANTHROPIC_API_KEY) in .env."
+            f"usable fallback could be built (tried: {tried or 'none configured'}). "
+            f"Set OPENROUTER_API_KEY / DEEPINFRA_API_KEY (or ANTHROPIC_API_KEY) in .env."
         )
 
     # Non-offensive roles (router/triage/synth): ordered cross-provider fallback chain.
-    # Gemini removed (gemini-2.0-flash deprecated); set RTS_<ROLE>_GATEWAY=google explicitly
-    # with GOOGLE_FALLBACK_MODEL to a current id if you want Gemini back.
-    order = ("openrouter", "anthropic", "openai", "groq", "deepinfra")
+    # DeepInfra (DeepSeek) precedes Groq (gpt-oss-20b). Gemini removed (gemini-2.0-flash
+    # deprecated); set RTS_<ROLE>_GATEWAY=google explicitly with GOOGLE_FALLBACK_MODEL to use it.
+    order = ("openrouter", "deepinfra", "anthropic", "openai", "groq")
 
     tried = []
     for gw_name in order:

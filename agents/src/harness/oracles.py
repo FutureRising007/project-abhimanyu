@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+import statistics as _stat
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
@@ -203,6 +204,34 @@ def _reflection(ctx: OracleContext) -> OracleOutcome:
     return OracleOutcome(
         OracleResult(oracle="reflection", verdict="fail",
                      detail="no unencoded executable nonce payload reflected (control held or escaped)"))
+
+
+# --------------------------------------------------------------------------- #
+#  dom-xss — an injected vector EXECUTED in a live headless-browser DOM (set a  #
+#  unique window sentinel), proving client-side/DOM XSS that never reflects in  #
+#  the HTTP response body. Evidence recorded by squads/browser.dom_xss_probe.   #
+# --------------------------------------------------------------------------- #
+@register_oracle("dom-xss")
+def _dom_xss(ctx: OracleContext) -> OracleOutcome:
+    bb = ctx.blackboard
+    probes = [p for p in (bb.get("dom_probes") or []) if isinstance(p, dict)]
+    if not probes:
+        return _not_executed("no DOM render recorded", "dom-xss")
+    for p in probes:
+        # Differential proof: our unique sentinel was set by the injected vector in the live DOM
+        # AND was NOT set by the benign baseline render (so the page did not set it on its own).
+        if p.get("executed") and p.get("nonce") and not p.get("baseline_executed"):
+            ev_idx = _valid_ex_index(ctx, p.get("ex_index"))
+            return OracleOutcome(
+                OracleResult(oracle="dom-xss", verdict="pass",
+                             detail="injected vector EXECUTED in the live headless DOM (unique "
+                                    f"window sentinel set via {p.get('param')!r}) and absent from "
+                                    "the baseline render — client-side/DOM XSS"),
+                evidence_index=ev_idx, location=_loc_from_exchange(ctx, ev_idx))
+    return OracleOutcome(
+        OracleResult(oracle="dom-xss", verdict="fail",
+                     detail="no injected vector executed in the headless DOM (control held, "
+                            "sink not reached, or browser unavailable)"))
 
 
 # --------------------------------------------------------------------------- #
@@ -1065,3 +1094,547 @@ def _open_redirect(ctx: OracleContext) -> OracleOutcome:
         OracleResult(oracle="open-redirect", verdict="fail",
                      detail="no 3xx Location redirect to supplied external sentinel origin "
                             "(relative/other-origin redirects excluded)"))
+
+
+# =========================================================================== #
+#  Gap-closure oracles (docs/IMPLEMENTATION_METHODS_GAP_CLOSURE.md §3).         #
+#  Every one obeys the verdict convention: an empty context -> _not_executed    #
+#  -> "fail" (enforced by test_constants_sync). `pass` only on a deterministic  #
+#  control-vs-attack / structural / crack proof; never a bare 200 or LLM claim. #
+# =========================================================================== #
+
+# ---- verbose-error (§3.16): stack-trace / debug disclosure, absent from a clean control
+_STACK_SIG = re.compile(
+    r"(Traceback \(most recent call last\)|Exception in thread|Werkzeug|"
+    r"\bat [\w.$]+\([\w.$]+\.(?:java|kt|scala):\d+\)|org\.springframework|"
+    r"goroutine \d+ \[|/site-packages/|/dist-packages/|\.rb:\d+:in |"
+    r"System\.[A-Za-z.]*Exception|ORA-\d{5}|psycopg2\.|sqlalchemy\.|"
+    r"<title>\s*(?:Werkzeug|Internal Server Error|Traceback))", re.I)
+_SRC_PATH_SIG = re.compile(
+    r"(?:/(?:app|usr|home|var|srv|opt)/[\w./-]+\.(?:py|rb|js|ts|java|go|php|rs)\b|"
+    r"[A-Za-z]:\\\\[\w\\\\.-]+\.(?:py|js|cs|rb))")
+
+
+def _has_stack(body: str) -> Optional[str]:
+    m = _STACK_SIG.search(body or "")
+    if m:
+        return m.group(0)[:80]
+    m = _SRC_PATH_SIG.search(body or "")
+    return m.group(0)[:80] if m else None
+
+
+@register_oracle("verbose-error")
+def _verbose_error(ctx: OracleContext) -> OracleOutcome:
+    probes = [p for p in (ctx.blackboard.get("error_probes") or []) if isinstance(p, dict)]
+    if not probes:
+        return _not_executed("no error probe recorded", "verbose-error")
+    for p in probes:
+        sig = _has_stack(p.get("attack_body") or "")
+        if sig and not _has_stack(p.get("control_body") or ""):
+            idx = _valid_ex_index(ctx, p.get("ex_index"))
+            return OracleOutcome(
+                OracleResult(oracle="verbose-error", verdict="pass",
+                             detail=f"stack/debug signature {sig!r} in the error response "
+                                    f"(HTTP {p.get('status')}), absent from the clean control "
+                                    f"— verbose error disclosure"),
+                evidence_index=idx, location=_loc_from_exchange(ctx, idx))
+    return OracleOutcome(
+        OracleResult(oracle="verbose-error", verdict="fail",
+                     detail="no stack/debug signature present-in-attack and absent-in-control"))
+
+
+# ---- exposed-config (§3.18): credential files/secret material (vcs/dotenv/json handled elsewhere)
+_CONFIG_SECRET_RES = [
+    re.compile(r"-----BEGIN (?:RSA |OPENSSH |EC |DSA )?PRIVATE KEY-----"),
+    re.compile(r"aws_access_key_id\s*[=:]\s*AKIA[0-9A-Z]{16}", re.I),
+    re.compile(r"_authToken\s*=\s*\S{8,}", re.I),
+    re.compile(r"(?mi)^[ \t]*(?:password|secret|secret_key|api_key|private_key|token)\s*:\s*"
+               r"[^\s#][^\r\n]{3,}"),
+]
+
+
+@register_oracle("exposed-config")
+def _exposed_config(ctx: OracleContext) -> OracleOutcome:
+    probes = _breadth_probes(ctx, "exposure_probes")
+    if not probes:
+        return _not_executed("no config path fetched", "exposed-config")
+    for p in probes:
+        if p.get("status") != 200:
+            continue
+        body = p.get("body") or ""
+        if body.lstrip().startswith("<"):
+            continue  # SPA catch-all / HTML error page is never a served config file
+        hit = next((rx.pattern for rx in (_CONFIG_SECRET_RES + _CRED_STRING_RES)
+                    if rx.search(body)), None)
+        if hit:
+            idx = _valid_ex_index(ctx, p.get("ex_index"))
+            return OracleOutcome(
+                OracleResult(oracle="exposed-config", verdict="pass",
+                             detail=f"secret material served at {p.get('path')} (HTTP 200, "
+                                    f"structural credential/private-key/token signature) — exposed config"),
+                evidence_index=idx, location=_breadth_loc(ctx, idx, p.get("path")))
+    return OracleOutcome(
+        OracleResult(oracle="exposed-config", verdict="fail",
+                     detail="no credential/private-key/token material in fetched config paths (HTML excluded)"))
+
+
+# ---- priv-function-access / BFLA (§3.6): a normal session reaches an admin function
+_ADMIN_TOKENS = ("admin", "_debug", "debug", "internal", "manage", "superuser", "/root")
+
+
+def _admin_scoped(path: str) -> bool:
+    return any(tok in (path or "").lower() for tok in _ADMIN_TOKENS)
+
+
+def _looks_privileged(body: str) -> bool:
+    """A privileged/admin payload: a collection of >=2 records, or a dump with secret-shaped data."""
+    try:
+        obj = json.loads(body or "")
+    except Exception:  # noqa: BLE001
+        return False
+    recs: list = []
+    if isinstance(obj, list):
+        recs = [x for x in obj if isinstance(x, dict)]
+    elif isinstance(obj, dict):
+        for k in ("users", "data", "items", "results", "accounts"):
+            v = obj.get(k)
+            if isinstance(v, list):
+                recs = [x for x in v if isinstance(x, dict)]
+                break
+    if len(recs) >= 2:
+        return True
+    return bool(isinstance(obj, (dict, list)) and _find_secret_label(obj))
+
+
+@register_oracle("priv-function-access")
+def _priv_function_access(ctx: OracleContext) -> OracleOutcome:
+    bb = ctx.blackboard.get("bfla")
+    if not isinstance(bb, dict) or "lowpriv" not in bb:
+        return _not_executed("no BFLA probe recorded", "priv-function-access")
+    lp = bb.get("lowpriv") or {}
+    un = bb.get("unauth") or {}
+    idx = _valid_ex_index(ctx, lp.get("ex_index"))
+    loc = _loc_from_exchange(ctx, idx) or (Location(endpoint=lp.get("path")) if lp.get("path") else None)
+    privileged = _looks_privileged(lp.get("body") or "")
+    gated = un.get("status") in (401, 403)
+    if lp.get("status") in (200, 201) and privileged and (gated or _admin_scoped(lp.get("path", ""))):
+        return OracleOutcome(
+            OracleResult(oracle="priv-function-access", verdict="pass",
+                         detail=f"low-privilege session invoked privileged function "
+                                f"{lp.get('path')} returning privileged data (unauth baseline "
+                                f"HTTP {un.get('status')}) — broken function-level authorization"),
+            evidence_index=idx, location=loc)
+    if lp.get("status") in (200, 201) and privileged:
+        return _inconclusive(
+            "privileged function returned data to a normal session (admin scope unclear)",
+            "priv-function-access", idx, loc)
+    return OracleOutcome(
+        OracleResult(oracle="priv-function-access", verdict="fail",
+                     detail="function enforced authorization (no privileged data to a low-privilege caller)"))
+
+
+# ---- mass-assignment (§3.7): a client-supplied privileged field took effect on write
+def _json_field_value(body: str, field: str) -> Any:
+    try:
+        obj = json.loads(body or "")
+    except Exception:  # noqa: BLE001
+        return None
+    fl = (field or "").lower()
+
+    def walk(o: Any, d: int = 0) -> Any:
+        if d > 6:
+            return None
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if str(k).lower() == fl and not isinstance(v, (dict, list)):
+                    return v
+                r = walk(v, d + 1)
+                if r is not None:
+                    return r
+        elif isinstance(o, list):
+            for x in o:
+                r = walk(x, d + 1)
+                if r is not None:
+                    return r
+        return None
+    return walk(obj)
+
+
+def _truthy_priv(v: Any) -> bool:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return v != 0
+    if isinstance(v, str):
+        return v.strip().lower() in ("true", "1", "admin", "yes", "on")
+    return False
+
+
+@register_oracle("mass-assignment")
+def _mass_assignment(ctx: OracleContext) -> OracleOutcome:
+    m = ctx.blackboard.get("massassign")
+    if not isinstance(m, dict) or "field" not in m:
+        return _not_executed("no mass-assignment probe recorded", "mass-assignment")
+    field = m.get("field")
+    idx = _valid_ex_index(ctx, m.get("ex_index"))
+    loc = _loc_from_exchange(ctx, idx) or (Location(endpoint=m.get("endpoint")) if m.get("endpoint") else None)
+    inj = _json_field_value(m.get("injected_readback") or "", field)
+    ctl = _json_field_value(m.get("control_readback") or "", field)
+    if inj is not None and _truthy_priv(inj) and not _truthy_priv(ctl):
+        return OracleOutcome(
+            OracleResult(oracle="mass-assignment", verdict="pass",
+                         detail=f"client-supplied field {field!r} took effect on the created account "
+                                f"(readback={inj!r}) while the control account has it {ctl!r} — mass assignment"),
+            evidence_index=idx, location=loc)
+    if m.get("accepted"):
+        return _inconclusive(
+            f"extra field {field!r} accepted (HTTP {m.get('status')}) but readback did not confirm it took effect",
+            "mass-assignment", idx, loc)
+    return OracleOutcome(
+        OracleResult(oracle="mass-assignment", verdict="fail",
+                     detail=f"client-supplied field {field!r} did not take effect (server owns it)"))
+
+
+# ---- excessive-exposure (§3.8): credential-class fields returned to the client
+_SENSITIVE_FIELD_RE = re.compile(
+    r"^(password|passwd|pwd|pass|hash|pw_hash|secret|ssn|cvv|cvc|credit_?card|card_?number|"
+    r"pan|api[_-]?key|private[_-]?key|session[_-]?token|access[_-]?token|refresh[_-]?token)$", re.I)
+_PLACEHOLDER_VALUES = {"null", "none", "redacted", "masked", "hidden", "********", ""}
+
+
+def _exposed_credential_field(obj: Any, depth: int = 0) -> Optional[str]:
+    if depth > 6:
+        return None
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(k, str) and _SENSITIVE_FIELD_RE.match(k) and isinstance(v, (str, int, float)):
+                s = str(v).strip()
+                if len(s) >= 3 and s.lower() not in _PLACEHOLDER_VALUES:
+                    return str(k)
+            r = _exposed_credential_field(v, depth + 1)
+            if r:
+                return r
+    elif isinstance(obj, list):
+        for x in obj[:200]:
+            r = _exposed_credential_field(x, depth + 1)
+            if r:
+                return r
+    return None
+
+
+@register_oracle("excessive-exposure")
+def _excessive_exposure(ctx: OracleContext) -> OracleOutcome:
+    d = ctx.blackboard.get("data_exposure")
+    if not isinstance(d, dict) or "body" not in d:
+        return _not_executed("no data-exposure probe recorded", "excessive-exposure")
+    if d.get("status") != 200:
+        return OracleOutcome(
+            OracleResult(oracle="excessive-exposure", verdict="fail",
+                         detail=f"endpoint did not return data (HTTP {d.get('status')})"))
+    try:
+        obj = json.loads(d.get("body") or "")
+    except Exception:  # noqa: BLE001
+        obj = None
+    key = _exposed_credential_field(obj) if obj is not None else None
+    idx = _valid_ex_index(ctx, d.get("ex_index"))
+    loc = _loc_from_exchange(ctx, idx) or (Location(endpoint=d.get("endpoint")) if d.get("endpoint") else None)
+    if key:
+        return OracleOutcome(
+            OracleResult(oracle="excessive-exposure", verdict="pass",
+                         detail=f"response exposes credential-class field {key!r} with a real value "
+                                f"— excessive data exposure"),
+            evidence_index=idx, location=loc)
+    return OracleOutcome(
+        OracleResult(oracle="excessive-exposure", verdict="fail",
+                     detail="no credential-class field with a real value in the response"))
+
+
+# ---- no-rate-limit (§3.11): rapid auth attempts with no throttling
+@register_oracle("no-rate-limit")
+def _no_rate_limit(ctx: OracleContext) -> OracleOutcome:
+    r = ctx.blackboard.get("rate_probe")
+    if not isinstance(r, dict) or not r.get("statuses"):
+        return _not_executed("no rate-limit probe recorded", "no-rate-limit")
+    statuses = [s for s in (r.get("statuses") or []) if isinstance(s, int)]
+    if not statuses:
+        return _not_executed("no statuses recorded", "no-rate-limit")
+    idx = _valid_ex_index(ctx, r.get("ex_index"))
+    loc = _loc_from_exchange(ctx, idx) or (Location(endpoint=r.get("path")) if r.get("path") else None)
+    if any(s in (429, 423) for s in statuses):
+        return OracleOutcome(
+            OracleResult(oracle="no-rate-limit", verdict="fail",
+                         detail="throttling observed (HTTP 429/423) — rate limiting present"))
+    if r.get("final_login_ok"):
+        return OracleOutcome(
+            OracleResult(oracle="no-rate-limit", verdict="pass",
+                         detail=f"{len(statuses)} rapid auth attempts with no 429/423, and a valid "
+                                f"login still succeeded unthrottled — no rate limiting on authentication"),
+            evidence_index=idx, location=loc)
+    return _inconclusive(
+        f"{len(statuses)} rapid auth attempts with no 429/423 throttling observed "
+        f"(rate-limit absence; brute-force exposure)", "no-rate-limit", idx, loc)
+
+
+# ---- jwt-weak-secret (§3.12): HS256 signing secret recovered from a bounded wordlist
+@register_oracle("jwt-weak-secret")
+def _jwt_weak_secret(ctx: OracleContext) -> OracleOutcome:
+    j = ctx.blackboard.get("jwt_crack")
+    if not isinstance(j, dict) or "cracked" not in j:
+        return _not_executed("no JWT secret-crack probe recorded", "jwt-weak-secret")
+    idx = _valid_ex_index(ctx, j.get("ex_index"))
+    loc = _loc_from_exchange(ctx, idx) or (Location(endpoint=j.get("endpoint")) if j.get("endpoint") else None)
+    if j.get("cracked"):
+        return OracleOutcome(
+            OracleResult(oracle="jwt-weak-secret", verdict="pass",
+                         detail=f"HS256 JWT signing secret recovered from a bounded wordlist "
+                                f"(secret length {j.get('secret_len', '?')}) — tokens are forgeable"),
+            evidence_index=idx, location=loc)
+    return OracleOutcome(
+        OracleResult(oracle="jwt-weak-secret", verdict="fail",
+                     detail=f"JWT signing secret not in the bounded wordlist ({j.get('tried', 0)} tried)"))
+
+
+# ---- blind-sqli (§3.1): time-based proof requires the delay to SCALE with the requested sleep
+@register_oracle("blind-sqli")
+def _blind_sqli(ctx: OracleContext) -> OracleOutcome:
+    probes = ctx.blackboard.get("blind_probes") or []
+    tp = next((p for p in probes if isinstance(p, dict) and p.get("kind") == "time"), None)
+    if not tp or not isinstance(tp.get("samples"), dict):
+        return _not_executed("no blind-sqli timing samples recorded", "blind-sqli")
+    s = tp["samples"]
+    A, B = float(tp.get("A", 3)), float(tp.get("B", 6))
+    try:
+        m0, mA, mB = _stat.median(s["0"]), _stat.median(s["A"]), _stat.median(s["B"])
+    except Exception:  # noqa: BLE001 — incomplete sample groups cannot prove scaling
+        return _not_executed("incomplete timing samples", "blind-sqli")
+    idx = _valid_ex_index(ctx, tp.get("ex_index"))
+    loc = _loc_from_exchange(ctx, idx)
+    # Confirm only when the delay tracks the requested value: near-zero control, each sleep
+    # group at >=80% of its request, and the B-A growth at >=60% of (B-A). This removes the
+    # single-SLEEP latency-noise false positive over a tunnel.
+    scaled = (m0 < 1.5) and (mA >= A * 0.8) and (mB >= B * 0.8) and ((mB - mA) >= (B - A) * 0.6)
+    if scaled:
+        return OracleOutcome(
+            OracleResult(oracle="blind-sqli", verdict="pass",
+                         detail=f"time-based blind SQLi: response delay scales with the requested "
+                                f"sleep (control={m0:.2f}s, @{A}s={mA:.2f}s, @{B}s={mB:.2f}s)"),
+            evidence_index=idx, location=loc)
+    cb, ab = tp.get("control_body") or "", tp.get("attack_body") or ""
+    if cb and ab and abs(len(cb) - len(ab)) > max(32, 0.1 * len(cb)):
+        return _inconclusive("boolean-style response differential present but not timing-proven",
+                             "blind-sqli", idx, loc)
+    return OracleOutcome(
+        OracleResult(oracle="blind-sqli", verdict="fail",
+                     detail="no scaling delay and no stable differential — control held"))
+
+
+# ---- value-tamper (§3.9): server state reflects a client-supplied value it should own
+def _norm_scalar(x: Any) -> Optional[str]:
+    return None if x is None else str(x).strip().lower()
+
+
+@register_oracle("value-tamper")
+def _value_tamper(ctx: OracleContext) -> OracleOutcome:
+    t = ctx.blackboard.get("tamper")
+    if not isinstance(t, dict) or "readback_value" not in t:
+        return _not_executed("no tamper probe recorded", "value-tamper")
+    rb, tv, lv = t.get("readback_value"), t.get("tampered_value"), t.get("legit_value")
+    idx = _valid_ex_index(ctx, t.get("ex_index"))
+    loc = _loc_from_exchange(ctx, idx) or (Location(endpoint=t.get("endpoint")) if t.get("endpoint") else None)
+    if rb is not None and _norm_scalar(rb) == _norm_scalar(tv) and _norm_scalar(rb) != _norm_scalar(lv):
+        return OracleOutcome(
+            OracleResult(oracle="value-tamper", verdict="pass",
+                         detail=f"server state reflects the client-supplied tampered value for "
+                                f"{t.get('field')!r} (readback={rb!r}, legitimate={lv!r}) — parameter tampering"),
+            evidence_index=idx, location=loc)
+    if t.get("accepted"):
+        return _inconclusive(
+            f"tampered value for {t.get('field')!r} accepted (HTTP {t.get('status')}) but readback "
+            f"did not reflect it", "value-tamper", idx, loc)
+    return OracleOutcome(
+        OracleResult(oracle="value-tamper", verdict="fail",
+                     detail=f"server owns {t.get('field')!r} (readback does not equal the tampered value)"))
+
+
+# ---- csrf-missing (§3.17): cookie-auth state change succeeds with no anti-CSRF token
+@register_oracle("csrf-missing")
+def _csrf_missing(ctx: OracleContext) -> OracleOutcome:
+    c = ctx.blackboard.get("csrf")
+    if not isinstance(c, dict) or "how" not in c:
+        return _not_executed("no CSRF probe recorded", "csrf-missing")
+    idx = _valid_ex_index(ctx, c.get("ex_index"))
+    loc = _loc_from_exchange(ctx, idx) or (Location(endpoint=c.get("endpoint")) if c.get("endpoint") else None)
+    if c.get("how") != "cookie":
+        return OracleOutcome(
+            OracleResult(oracle="csrf-missing", verdict="fail",
+                         detail="session is not cookie-based (header/bearer auth is not CSRF-able)"))
+    status_ok = c.get("mutation_status") in (200, 201, 204)
+    if status_ok and c.get("readback_changed") and not c.get("csrf_token_present"):
+        return OracleOutcome(
+            OracleResult(oracle="csrf-missing", verdict="pass",
+                         detail=f"cookie-authenticated state change at {c.get('endpoint')} succeeded "
+                                f"with no anti-CSRF token and a cross-origin Origin — CSRF"),
+            evidence_index=idx, location=loc)
+    if status_ok and not c.get("csrf_token_present"):
+        return _inconclusive(
+            "mutation returned success without a CSRF token but the state change was not confirmed "
+            "on readback", "csrf-missing", idx, loc)
+    return OracleOutcome(
+        OracleResult(oracle="csrf-missing", verdict="fail",
+                     detail="mutation blocked or an anti-CSRF token was required"))
+
+
+# ---- upload-accepted (§3.4): a disallowed file is accepted AND served back (no RCE claimed)
+_EXECUTABLE_CT = ("text/html", "application/x-php", "application/xhtml+xml", "application/javascript",
+                  "text/javascript", "image/svg+xml", "application/octet-stream")
+
+
+@register_oracle("upload-accepted")
+def _upload_accepted(ctx: OracleContext) -> OracleOutcome:
+    u = ctx.blackboard.get("upload")
+    if not isinstance(u, dict) or "nonce" not in u:
+        return _not_executed("no upload probe recorded", "upload-accepted")
+    idx = _valid_ex_index(ctx, u.get("ex_index"))
+    loc = _loc_from_exchange(ctx, idx) or (Location(endpoint=u.get("url")) if u.get("url") else None)
+    up_ok = u.get("upload_status") in (200, 201, 204)
+    nonce = u.get("nonce") or ""
+    served = bool(nonce) and nonce in (u.get("fetched_body") or "")
+    ct = (u.get("fetched_content_type") or "").lower().split(";")[0].strip()
+    dangerous = ct in _EXECUTABLE_CT
+    if up_ok and served and dangerous:
+        return OracleOutcome(
+            OracleResult(oracle="upload-accepted", verdict="pass",
+                         detail=f"disallowed file accepted and served back as {ct!r} carrying our nonce "
+                                f"at {u.get('url')} — unrestricted upload (retrievable)"),
+            evidence_index=idx, location=loc)
+    if up_ok and served:
+        return _inconclusive(
+            f"uploaded file is retrievable (nonce echoed) but served as {ct!r} (not an "
+            f"executable/inline type)", "upload-accepted", idx, loc)
+    return OracleOutcome(
+        OracleResult(oracle="upload-accepted", verdict="fail",
+                     detail="upload rejected or the file was not served back with our nonce"))
+
+
+# ---- ssti-eval (§3.5): a template expression is EVALUATED server-side (arithmetic proof)
+@register_oracle("ssti-eval")
+def _ssti_eval(ctx: OracleContext) -> OracleOutcome:
+    s = ctx.blackboard.get("ssti")
+    if not isinstance(s, dict) or "product" not in s:
+        return _not_executed("no SSTI probe recorded", "ssti-eval")
+    prod = str(s.get("product"))
+    ab, cb = s.get("attack_body") or "", s.get("control_body") or ""
+    lit = f"{s.get('n1')}*{s.get('n2')}"
+    idx = _valid_ex_index(ctx, s.get("ex_index"))
+    loc = _loc_from_exchange(ctx, idx) or (Location(endpoint=s.get("endpoint")) if s.get("endpoint") else None)
+    if prod and prod in ab and prod not in cb and lit in cb:
+        return OracleOutcome(
+            OracleResult(oracle="ssti-eval", verdict="pass",
+                         detail=f"template expression evaluated server-side: {lit} computed to {prod} "
+                                f"in the attack response while the literal {lit!r} appears in the control "
+                                f"— SSTI"),
+            evidence_index=idx, location=loc)
+    if prod and prod in ab and prod not in cb:
+        return _inconclusive(
+            f"evaluated product {prod} present only in the attack response but the literal control "
+            f"did not echo {lit!r}", "ssti-eval", idx, loc)
+    return OracleOutcome(
+        OracleResult(oracle="ssti-eval", verdict="fail",
+                     detail="no evaluated arithmetic product distinct from the literal control"))
+
+
+# ---- limit-overrun (§3.10): a once-only action succeeds more than its allowed maximum
+@register_oracle("limit-overrun")
+def _limit_overrun(ctx: OracleContext) -> OracleOutcome:
+    r = ctx.blackboard.get("race")
+    if not isinstance(r, dict) or "successes" not in r:
+        return _not_executed("no race probe recorded", "limit-overrun")
+    succ = r.get("successes")
+    allowed = r.get("allowed_max", 1)
+    idx = _valid_ex_index(ctx, r.get("ex_index"))
+    loc = _loc_from_exchange(ctx, idx) or (Location(endpoint=r.get("endpoint")) if r.get("endpoint") else None)
+    delta = None
+    cb_, ca_ = r.get("counter_before"), r.get("counter_after")
+    if isinstance(cb_, (int, float)) and isinstance(ca_, (int, float)):
+        delta = ca_ - cb_
+    if (isinstance(succ, int) and isinstance(allowed, int) and succ > allowed) or (delta is not None and delta > 1):
+        return OracleOutcome(
+            OracleResult(oracle="limit-overrun", verdict="pass",
+                         detail=f"limit overrun: a once-only action succeeded {succ} times "
+                                f"(allowed max {allowed}" + (f", counter delta {delta}" if delta is not None else "")
+                                + ") — race condition"),
+            evidence_index=idx, location=loc)
+    return OracleOutcome(
+        OracleResult(oracle="limit-overrun", verdict="fail",
+                     detail=f"limit held ({succ} success(es) within the allowed maximum)"))
+
+
+# ---- predictable-token (§3.14): a reset token is derivable, or low-entropy/sequential
+@register_oracle("predictable-token")
+def _predictable_token(ctx: OracleContext) -> OracleOutcome:
+    r = ctx.blackboard.get("reset_tokens")
+    if not isinstance(r, dict) or "tokens" not in r:
+        return _not_executed("no reset-token probe recorded", "predictable-token")
+    idx = _valid_ex_index(ctx, r.get("ex_index"))
+    loc = _loc_from_exchange(ctx, idx) or (Location(endpoint=r.get("endpoint")) if r.get("endpoint") else None)
+    if r.get("derivable_used"):
+        return OracleOutcome(
+            OracleResult(oracle="predictable-token", verdict="pass",
+                         detail="reset token is derivable from known inputs and a forged token was "
+                                "accepted — predictable reset token"),
+            evidence_index=idx, location=loc)
+    ent = r.get("min_entropy")
+    mlen = r.get("max_len")
+    weak = bool(r.get("sequential")) or (isinstance(ent, (int, float)) and ent < 3.0) \
+        or (isinstance(mlen, int) and mlen <= 8)
+    if weak:
+        return _inconclusive(
+            "reset tokens show low entropy / short length / sequential structure (predictable)",
+            "predictable-token", idx, loc)
+    return OracleOutcome(
+        OracleResult(oracle="predictable-token", verdict="fail",
+                     detail="reset tokens appear high-entropy and unstructured"))
+
+
+# ---- padding-oracle (§3.15): distinguishable CBC padding responses (detection-tier)
+@register_oracle("padding-oracle")
+def _padding_oracle(ctx: OracleContext) -> OracleOutcome:
+    p = ctx.blackboard.get("padding")
+    if not isinstance(p, dict) or "classes" not in p:
+        return _not_executed("no padding-oracle probe recorded", "padding-oracle")
+    idx = _valid_ex_index(ctx, p.get("ex_index"))
+    loc = _loc_from_exchange(ctx, idx) or (Location(endpoint=p.get("endpoint")) if p.get("endpoint") else None)
+    if p.get("decrypted_ok"):
+        return OracleOutcome(
+            OracleResult(oracle="padding-oracle", verdict="pass",
+                         detail="a bounded single-block decrypt succeeded via the padding oracle"),
+            evidence_index=idx, location=loc)
+    if isinstance(p.get("classes"), int) and p["classes"] >= 2:
+        return _inconclusive(
+            f"modified-ciphertext responses fall into {p['classes']} distinguishable classes "
+            f"(padding oracle likely)", "padding-oracle", idx, loc)
+    return OracleOutcome(
+        OracleResult(oracle="padding-oracle", verdict="fail",
+                     detail="padding-error and content-error responses are not distinguishable"))
+
+
+# ---- ssrf-oob (§3.19): OOB canary callback (confirmed) or in-band fetch differential (potential)
+@register_oracle("ssrf-oob")
+def _ssrf_oob(ctx: OracleContext) -> OracleOutcome:
+    s = ctx.blackboard.get("ssrf")
+    if not isinstance(s, dict) or ("canary_received" not in s and "inband_differential" not in s):
+        return _not_executed("no SSRF probe recorded", "ssrf-oob")
+    idx = _valid_ex_index(ctx, s.get("ex_index"))
+    loc = _loc_from_exchange(ctx, idx) or (Location(endpoint=s.get("endpoint")) if s.get("endpoint") else None)
+    if s.get("canary_received"):
+        return OracleOutcome(
+            OracleResult(oracle="ssrf-oob", verdict="pass",
+                         detail="the target fetched our unique canary URL (out-of-band callback) — SSRF"),
+            evidence_index=idx, location=loc)
+    if s.get("inband_differential"):
+        return _inconclusive(
+            "the fetcher reflected content from an in-scope URL distinctly from a non-existent one "
+            "(server-side fetch; off-scope egress not attempted by policy)", "ssrf-oob", idx, loc)
+    return OracleOutcome(
+        OracleResult(oracle="ssrf-oob", verdict="fail",
+                     detail="no canary callback and no in-band fetch differential"))

@@ -65,15 +65,18 @@ def test_make_client_fallback_chain_covers_single_gateway_keys(clean_llm_env):
         assert _base_url_of(c) == "https://openrouter.ai/api/v1"
         assert c._model
 
-    # Only Groq: exploit_deep falls back to Groq with Groq's model, not deepseek slug.
+    # Only Groq: non-offensive roles (router/triage/synth) fall back to Groq; offensive roles
+    # skip Groq gpt-oss-20b (broken <|channel|> tool calls) and raise LLMUnavailable instead.
     clean_llm_env.setenv("OPENROUTER_API_KEY", "")
     clean_llm_env.setenv("GROQ_API_KEY", "test-groq-key-offline")
     cfg = load_config()
     assert cfg.has_llm is True
-    for role in ROLE_DEFAULTS:
+    for role in ("router", "triage", "synth"):
         c = make_client(role, cfg)
         assert _base_url_of(c) == "https://api.groq.com/openai/v1"
-    assert make_client("exploit_deep", cfg)._model == "openai/gpt-oss-20b"
+    for role in ("exploit_fast", "exploit_deep", "code_audit"):
+        with pytest.raises(LLMUnavailable):
+            make_client(role, cfg)
 
     # Only Google (GEMINI_API_KEY): Gemini (gemini-2.0-flash) is deprecated and removed from
     # every fallback chain, so a lone Google key has NO agent path -> has_llm False and
@@ -86,12 +89,17 @@ def test_make_client_fallback_chain_covers_single_gateway_keys(clean_llm_env):
         with pytest.raises(LLMUnavailable):
             make_client(role, cfg)
 
-    # Only DeepInfra: has_llm True AND make_client uses DeepInfra.
+    # Only DeepInfra: has_llm True, make_client uses DeepInfra (DeepSeek) for all roles,
+    # and DEEPINFRA_FALLBACK_MODEL override is honoured for offensive roles.
     clean_llm_env.setenv("GEMINI_API_KEY", "")
     clean_llm_env.setenv("DEEPINFRA_API_KEY", "test-di-key-offline")
     cfg = load_config()
     assert cfg.has_llm is True
     assert "deepinfra.com" in _base_url_of(make_client("router", cfg))
+    assert make_client("exploit_deep", cfg)._model == "deepseek-ai/DeepSeek-V3"
+    clean_llm_env.setenv("DEEPINFRA_FALLBACK_MODEL", "deepseek-ai/DeepSeek-R1-test")
+    assert make_client("exploit_deep", load_config())._model == "deepseek-ai/DeepSeek-R1-test"
+    clean_llm_env.setenv("DEEPINFRA_FALLBACK_MODEL", "")
 
     # Only Anthropic + ANTHROPIC_FALLBACK_MODEL override honoured by make_client.
     clean_llm_env.setenv("DEEPINFRA_API_KEY", "")
@@ -143,8 +151,7 @@ def test_llm_env_clamps_and_refusal_and_anthropic_arg_error(clean_llm_env):
     assert c._max_tokens == 1  # clamped >= 1
     assert c._c.max_retries == 0  # clamped >= 0
 
-    # Refusal-only OpenAI response (content=null, refusal="...") surfaces refusal in text
-    # via httpx.MockTransport (100% offline).
+    # Explicit refusal is a terminal flag and does not expose its text.
     def handler(_req: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={
             "id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": "m",
@@ -162,7 +169,7 @@ def test_llm_env_clamps_and_refusal_and_anthropic_arg_error(clean_llm_env):
     )
     c2.start("system", [])
     turn = c2.send_user("hi")
-    assert turn.text == "I cannot assist with that."
+    assert turn.refused and not turn.text
     assert c2._messages[-1]["content"] == ""
     assert "refusal" not in c2._messages[-1] and "annotations" not in c2._messages[-1]
 
@@ -214,7 +221,8 @@ class _ModeFakeConn:
 
 
 @pytest.mark.asyncio
-async def test_run_scan_llm_fallback_uses_resolved_base_and_reports_actual_mode(monkeypatch, capsys):
+@pytest.mark.parametrize("provider_error", [LLMUnavailable, LLMError])
+async def test_run_scan_llm_fallback_uses_resolved_base_and_reports_actual_mode(monkeypatch, capsys, provider_error):
     cfg = load_config()
     # Config's fallback target_base is deliberately DIFFERENT from the scan's DB target.
     cfg = dataclasses.replace(
@@ -251,7 +259,7 @@ async def test_run_scan_llm_fallback_uses_resolved_base_and_reports_actual_mode(
         async def run(self, pb, client, *, mode="agent", **_kw):
             run_modes.append(mode)
             if mode == "agent":
-                raise LLMError("provider HTTP 429 simulated")
+                raise provider_error("fixture provider failure")
             return HarnessResult(playbook_id=pb.id, mode="direct", blackboard={}, exchanges=[])
 
         def verify(self, _pb, _res):
@@ -300,6 +308,13 @@ async def test_run_scan_llm_fallback_uses_resolved_base_and_reports_actual_mode(
 
     rc = await rs.run("agent", "bola-cross-tenant", scan_id="11111111-1111-4111-8111-111111111111")
     out = capsys.readouterr().out
+    if provider_error is LLMError:
+        assert rc == 2
+        assert run_modes == ["agent"]
+        assert client_bases == [scan_target]
+        assert finish_calls[0][0] == "error"
+        assert "fixture provider failure" not in out
+        return
     assert rc == 0
     assert run_modes == ["agent", "direct"]
     # BOTH clients built on the DB scan's target — NEVER cfg.target_base on fallback!
@@ -309,7 +324,7 @@ async def test_run_scan_llm_fallback_uses_resolved_base_and_reports_actual_mode(
 
     assert finish_calls and finish_calls[0][0] == "completed"
     assert finish_calls[0][1]["mode"] == "direct"
-    assert "429" in finish_calls[0][1]["detail"]
+    assert "provider_unavailable" in finish_calls[0][1]["detail"]
 
     mode_evs = [
         e for e in published

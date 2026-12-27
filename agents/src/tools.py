@@ -6,7 +6,7 @@ to interpret results, the oracle decides whether the result proves a vuln.
 """
 from __future__ import annotations
 
-import time
+import secrets
 from dataclasses import dataclass
 from typing import Optional
 
@@ -46,7 +46,7 @@ async def login(client: ScopedClient, email: str, password: str) -> tuple[Sessio
 
 async def establish_two_sessions(client: ScopedClient, password: str = "Sl1ce!Pass123") -> tuple[Session, Session]:
     """Register + log in two independent tenants (attacker A and victim B)."""
-    stamp = int(time.time() * 1000)
+    stamp = secrets.token_hex(6)
     ea, eb = f"rts_a_{stamp}@slice.local", f"rts_b_{stamp}@slice.local"
     uid_a = await register(client, ea, password)
     uid_b = await register(client, eb, password)

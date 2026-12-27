@@ -77,7 +77,7 @@ def build_finding(scan_id: str, pb: Playbook, result: HarnessResult,
     evidence = Evidence(
         request=ex.as_request_text() if ex else None,
         response=ex.as_response_text(limit=_EVIDENCE_RESPONSE_LIMIT) if ex else None,
-        notes=_safe_notes(result.narrative),
+        notes=None if result.mode == "agent" else _safe_notes(result.narrative),
     )
     return Finding(
         id=str(uuid.uuid4()),
@@ -115,7 +115,8 @@ async def emit_finding(conn, scan_id: str, pb: Playbook, result: HarnessResult,
         print(f"[emitter] WARN: graph bridge failed for finding {f.id} ({f.type}): {e}")
     if sink is not None:
         try:
-            await sink.publish(make_event("finding", f"agent:{pb.squad}", f.model_dump(mode="json"), scan_id))
+            await sink.publish(make_event("finding", f"agent:{pb.squad}",
+                                          {"id": f.id, "type": f.type, "confidence": f.confidence}, scan_id))
         except Exception as e:  # noqa: BLE001 — finding already persisted; telemetry is best-effort
             print(f"[emitter] WARN: finding event publish failed for {f.id}: {e}")
     return f
@@ -138,6 +139,22 @@ _ORACLE_TO_TYPE = {
     "introspection-dump": "graphql-introspection",
     "tenant-leak": "tenant-isolation",
     "baas-exposure": "baas-keyleak",
+    "verbose-error": "info-disclosure-error",
+    "exposed-config": "exposed-secret",
+    "priv-function-access": "bfla",
+    "mass-assignment": "mass-assignment",
+    "excessive-exposure": "excessive-data-exposure",
+    "no-rate-limit": "missing-rate-limit",
+    "jwt-weak-secret": "jwt-weak-key",
+    "blind-sqli": "sqli-blind",
+    "value-tamper": "business-logic-tamper",
+    "csrf-missing": "csrf",
+    "upload-accepted": "unrestricted-upload",
+    "ssti-eval": "ssti",
+    "limit-overrun": "race-condition",
+    "predictable-token": "predictable-reset-token",
+    "padding-oracle": "padding-oracle",
+    "ssrf-oob": "ssrf",
 }
 
 

@@ -83,6 +83,31 @@ def query_target(ctx: Any, args: dict | None = None, *,
     return path, param
 
 
+# Field-name hints for a file/path parameter of a file-serving route.
+_FILE_HINTS = ("file", "path", "filename", "doc", "document", "page", "template",
+               "download", "load", "read", "resource", "name")
+
+
+def file_target(ctx: Any, args: dict | None = None, *,
+                default_path: str = "/ftp", default_param: str | None = None) -> tuple[str, str | None]:
+    """Resolve (base_path, param_name) for a file-read / LFI probe from a discovered file_param
+    (or file-ish query_param) surface. ``param_name`` is None when the route carries the file in
+    the path itself. Precedence: explicit args → discovered surface → literal default."""
+    args = args or {}
+    d = surface_dict(ctx)
+    path = args.get("endpoint")
+    param = args.get("param")
+    tags = _tags(d)
+    if (("file_param" in tags) or ("query_param" in tags)) and d.get("path"):
+        qps = [str(q) for q in (d.get("query_params") or [])]
+        if not path:
+            path = str(d["path"]).split("?", 1)[0]
+        if not param:
+            param = next((q for q in qps if any(h in q.lower() for h in _FILE_HINTS)),
+                         qps[0] if qps else None)
+    return (path or default_path), (param if param is not None else default_param)
+
+
 def tagged_target(ctx: Any, args: dict | None = None, *, tag: str,
                   arg_key: str = "path", default: str) -> str:
     """Resolve a route whose surface carries ``tag`` (e.g. 'graphql', 'client_bundle'):

@@ -14,6 +14,21 @@ async def test_direct_when_no_proxy(monkeypatch):
     await c.aclose()
 
 
+def test_evidence_redacts_nested_credentials_and_query():
+    from src.httpc import Exchange
+
+    marker = "sensitive-fixture-value"
+    exchange = Exchange(
+        "POST", f"https://fixture.invalid/?api_key={marker}", 200, {},
+        f'{{"form": {{"password": "{marker}"}}}}', {},
+        f'{{"session": {{"token": "{marker}"}}, "status": "ok"}}',
+    )
+    assert marker not in exchange.as_request_text()
+    assert marker not in exchange.as_response_text()
+    assert marker in exchange.response_body
+    assert '"status": "ok"' in exchange.as_response_text()
+
+
 @pytest.mark.asyncio
 async def test_explicit_proxy_wins(monkeypatch):
     monkeypatch.delenv("SCOPE_PROXY_URL", raising=False)

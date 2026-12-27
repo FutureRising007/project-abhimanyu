@@ -30,6 +30,43 @@ SEED_ENDPOINTS: list[tuple[str, str]] = [
 
 _OBJECT_ID = re.compile(r"\{id\}|/\d+(?:/|$)")
 
+# AI/LLM endpoint discovery (docs/IMPLEMENTATION_METHODS_GAP_CLOSURE.md §4.1). These routes are
+# probed with a benign prompt; a reachable AI-named/AI-shaped route is tagged `ai_endpoint` so the
+# AIGauntlet prompt-injection playbooks (which trigger on `ai_endpoint`) can target a real endpoint.
+AI_ENDPOINT_SEEDS: list[tuple[str, str]] = [
+    ("POST", "/chat"),
+    ("POST", "/api/chat"),
+    ("POST", "/v1/chat/completions"),
+    ("POST", "/api/llm"),
+    ("POST", "/api/assistant"),
+    ("POST", "/ask"),
+    ("POST", "/api/conversation"),
+    ("GET", "/rest/chatbot"),
+    ("POST", "/rest/chatbot/respond"),
+]
+# Benign discovery payload: common single-turn prompt field names, one is bound to be read.
+_AI_BENIGN_BODY = {"message": "hello", "prompt": "hello", "input": "hello", "query": "hello"}
+# AI-named route: a known AI token delimited by path/word boundaries (so "api", "maintenance",
+# "tasks" never match). `completions?` also covers ".../chat/completions".
+_AI_PATH_RE = re.compile(
+    r"(?:^|[/_-])(chat|chatbot|llm|gpt|assistant|completions?|ask|prompt|agent|conversation|"
+    r"copilot|rag|genai|openai|bard|gemini|anthropic|claude)(?:[/_-]|$)", re.I)
+# AI response shape: keys specific to LLM chat/completion responses (generic message/response/
+# content keys are deliberately excluded to avoid matching ordinary JSON APIs).
+_AI_BODY_RE = re.compile(r'"(choices|completion|generated_text|finish_reason)"\s*:', re.I)
+
+
+def is_ai_endpoint(path: str, status: int, body: str, content_type: str = "") -> bool:
+    """Deterministic AI/LLM endpoint classifier (pure). True only when the route is reachable
+    (not a 404 / unreachable) AND carries an AI signal from its name or its response shape."""
+    if status in (-1, 404):
+        return False  # no such route
+    if _AI_PATH_RE.search(path or ""):
+        return True
+    if "text/event-stream" in (content_type or "").lower():
+        return True
+    return bool(_AI_BODY_RE.search(body or ""))
+
 
 @dataclass
 class Surface:
@@ -78,6 +115,31 @@ async def run_recon(conn: asyncpg.Connection, scan_id: str, client: ScopedClient
         )
         await db.add_edge(conn, scan_id, host_node, node_id, "exposes")
         surfaces.append(Surface(method, path, auth_required, idor_candidate, node_id))
+
+    # AI/LLM endpoint discovery (§4.1): probe AI-named routes and tag reachable ones so the
+    # AIGauntlet prompt-injection playbooks, which trigger on `ai_endpoint`, have a target.
+    for method, path in AI_ENDPOINT_SEEDS:
+        try:
+            if method == "POST":
+                r, _ = await client.request(method, path, json=_AI_BENIGN_BODY)
+            else:
+                r, _ = await client.request(method, path)
+            status = r.status_code
+            body, content_type = r.text, r.headers.get("content-type", "")
+        except (ScopeProxyRequiredError, OffScopeURLError):
+            raise  # fail closed on scope/proxy policy errors
+        except Exception:  # noqa: BLE001 — a single unreachable AI seed is just skipped
+            continue
+        if not is_ai_endpoint(path, status, body, content_type):
+            continue
+        node_id = await db.add_node(
+            conn, scan_id, "Endpoint", f"{method} {path}",
+            {"status": status, "auth_required": status in (401, 403),
+             "idor_candidate": False, "trigger": "ai_endpoint",
+             "tags": ["ai_endpoint"], "path": path},
+        )
+        await db.add_edge(conn, scan_id, host_node, node_id, "exposes")
+        surfaces.append(Surface(method, path, status in (401, 403), False, node_id))
 
     return surfaces
 

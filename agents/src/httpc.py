@@ -11,12 +11,18 @@ SAFETY: all target traffic must flow through here. No module calls httpx directl
 """
 from __future__ import annotations
 
+import json
 import os
+import re
+from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Optional
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
+
+request_budget_guard: ContextVar[Callable[[], None] | None] = ContextVar("request_budget_guard", default=None)
 
 _SENSITIVE_HEADERS = {
     "authorization",
@@ -66,23 +72,51 @@ class Exchange:
     response_body: str
 
     def as_request_text(self) -> str:
-        lines = [f"{self.method} {self.url}"]
+        url = urlsplit(self.url)
+        query = urlencode([(key, _redact(key, value)) for key, value in parse_qsl(url.query, keep_blank_values=True)])
+        safe_url = urlunsplit((url.scheme, url.netloc.rsplit("@", 1)[-1], url.path, query, ""))
+        lines = [f"{self.method} {safe_url}"]
         for k, v in self.request_headers.items():
             lines.append(f"{k}: {_redact(k, v)}")
         if self.request_body:
             lines.append("")
-            lines.append(self.request_body)
+            lines.append(_redact_body(self.request_body))
         return "\n".join(lines)
 
     def as_response_text(self, limit: int = 2000) -> str:
         lines = [f"HTTP {self.status}"]
         for k, v in (self.response_headers or {}).items():
-            lines.append(f"{k}: {_redact(k, v) if k.lower() in _SENSITIVE_HEADERS else v}")
-        body = self.response_body or ""
+            lines.append(f"{k}: {_redact(k, v)}")
+        body = _redact_body(self.response_body or "")
         snippet = body[:max(0, limit)]
         if len(body) > limit:
             snippet += f"\n...<truncated {len(body) - limit} more chars>"
         return "\n".join(lines) + "\n\n" + snippet
+
+
+_SENSITIVE_KEY = re.compile(r"password|passwd|token|secret|authorization|cookie|api[_-]?key|credential|session[_-]?id", re.I)
+_BEARER = re.compile(r"\b(Bearer|Basic)\s+[^\s\"',;}]+", re.I)
+_ASSIGNMENT = re.compile(
+    r"""(?i)([\w.-]*(?:password|passwd|token|secret|authorization|cookie|api[_-]?key|credential|session[_-]?id)[\w.-]*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&,;}<]+)"""
+)
+
+
+def _redact_body(body: str) -> str:
+    def scrub(value):
+        if isinstance(value, dict):
+            return {key: "<redacted>" if _SENSITIVE_KEY.search(key) else scrub(item)
+                    for key, item in value.items()}
+        if isinstance(value, list):
+            return [scrub(item) for item in value]
+        return _BEARER.sub(r"\1 <redacted>", value) if isinstance(value, str) else value
+
+    try:
+        parsed = json.loads(body)
+        if isinstance(parsed, (dict, list)):
+            return json.dumps(scrub(parsed), ensure_ascii=False)
+    except (ValueError, RecursionError):
+        pass
+    return _ASSIGNMENT.sub(r"\1<redacted>", _BEARER.sub(r"\1 <redacted>", body))
 
 
 def _redact(key: str, value: str) -> str:
@@ -94,7 +128,7 @@ def _redact(key: str, value: str) -> str:
         if low.startswith("basic "):
             return "Basic <redacted>"
         return "<redacted>"
-    if lk in _SENSITIVE_HEADERS:
+    if lk in _SENSITIVE_HEADERS or _SENSITIVE_KEY.search(lk):
         return "<redacted>"
     return value
 
@@ -125,6 +159,11 @@ class ScopedClient:
             kw["proxy"] = self.proxy
         self._client = httpx.AsyncClient(**kw)
         self.log: list[Exchange] = []
+        # Default headers merged into EVERY request (a per-call `headers=` wins). Empty by
+        # default so behaviour is unchanged until an auth bootstrap installs a session
+        # credential here, making every later request on the run authenticated without
+        # editing each attack tool (see docs/IMPLEMENTATION_METHODS_GAP_CLOSURE.md §2.1).
+        self.default_headers: dict[str, str] = {}
 
     @property
     def via_proxy(self) -> bool:
@@ -162,13 +201,39 @@ class ScopedClient:
         *,
         headers: Optional[dict[str, str]] = None,
         json: Any = None,
+        files: Any = None,
+        data: Any = None,
+        content: Any = None,
         stream_limit: Optional[int] = None,
     ) -> tuple[httpx.Response, Exchange]:
         self._check_proxy_policy()  # BEFORE any network I/O
         self._assert_in_scope(path)  # refuse LLM/target attempts to leave the target origin
+        if guard := request_budget_guard.get():
+            guard()
+        if self.default_headers:
+            # Run-wide default headers (e.g. a bootstrapped session credential), with any
+            # per-call header taking precedence. Never mutates the caller's dict.
+            merged = dict(self.default_headers)
+            if headers:
+                merged.update(headers)
+            headers = merged
         if stream_limit is None:
             # Default path unchanged: full response buffered into Exchange for existing oracles.
-            r = await self._client.request(method, path, headers=headers, json=json)
+            # Multipart uploads (files=/data=) and JSON bodies are mutually exclusive in httpx,
+            # so only forward the kwargs that are actually set.
+            extra: dict[str, Any] = {}
+            if content is not None:
+                extra["content"] = content
+                if data is not None:
+                    extra["data"] = data
+            elif files is not None or data is not None:
+                if files is not None:
+                    extra["files"] = files
+                if data is not None:
+                    extra["data"] = data
+            else:
+                extra["json"] = json
+            r = await self._client.request(method, path, headers=headers, **extra)
             body_text = r.text
             resp_out = r
         else:
@@ -215,7 +280,9 @@ class ScopedClient:
             url=str(r.request.url),  # actual wire URL after httpx base_url merge/normalization
             status=r.status_code,
             request_headers=dict(r.request.headers),  # actual wire headers (content-type, length, merged)
-            request_body=_as_text(json),
+            request_body=(content if isinstance(content, str) else
+                          (_multipart_summary(files, data) if (files is not None or data is not None)
+                           else _as_text(json))),
             response_headers={k: v for k, v in r.headers.items()},
             response_body=body_text,
         )
@@ -227,6 +294,11 @@ class ScopedClient:
 
     async def post(self, path: str, **kw):
         return await self.request("POST", path, **kw)
+
+    async def post_multipart(self, path: str, *, files: Any, data: Any = None,
+                             headers: Optional[dict[str, str]] = None):
+        """Multipart/form-data POST (file upload), through the same proxy/scope guard."""
+        return await self.request("POST", path, files=files, data=data, headers=headers)
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -240,3 +312,27 @@ def _as_text(json_body: Any) -> Optional[str]:
         return _json.dumps(json_body)
     except Exception:
         return str(json_body)
+
+
+def _multipart_summary(files: Any, data: Any) -> str:
+    """A compact, non-binary record of a multipart upload for the evidence log — never the
+    raw file bytes (which may be large/binary). Captures field name, filename, content-type."""
+    parts: list[str] = []
+    if isinstance(files, dict):
+        items = files.items()
+    elif isinstance(files, (list, tuple)):
+        items = enumerate(files)
+    else:
+        items = []
+    for key, spec in items:
+        field = key if isinstance(key, str) else (spec[0] if isinstance(spec, (list, tuple)) and spec else str(key))
+        fname = ctype = ""
+        tup = spec[1] if (isinstance(spec, (list, tuple)) and len(spec) > 1) else spec
+        if isinstance(tup, (list, tuple)):
+            fname = str(tup[0]) if len(tup) > 0 else ""
+            if len(tup) > 2:
+                ctype = str(tup[2])
+        parts.append(f"file[{field}]={fname}{(' (' + ctype + ')') if ctype else ''}")
+    if data:
+        parts.append(f"data={_as_text(data)}")
+    return "multipart: " + ", ".join(parts) if parts else "multipart"

@@ -62,7 +62,7 @@ const (
 )
 
 // Squads.
-var Squads = []string{"Recon", "WebExploit", "Identity", "SaaSLogic", "AIGauntlet", "SupplyChain", "Synthesis"}
+var Squads = []string{"Recon", "WebExploit", "Identity", "SaaSLogic", "AIGauntlet", "SupplyChain", "Synthesis", "Exposure"}
 
 // JobStreams maps a squad to its Redis job stream name.
 var JobStreams = map[string]string{
@@ -72,6 +72,7 @@ var JobStreams = map[string]string{
 	"SaaSLogic":   "tasks:saas_logic",
 	"AIGauntlet":  "tasks:ai_redteam",
 	"SupplyChain": "tasks:supply_chain",
+	"Exposure":    "tasks:exposure",
 }
 
 // EventStream returns the telemetry stream name for a scan.
