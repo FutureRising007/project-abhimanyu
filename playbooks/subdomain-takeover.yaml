@@ -1,0 +1,35 @@
+id: subdomain-takeover
+squad: SupplyChain
+owasp_ref: "A05:2021 Security Misconfiguration (subdomain takeover)"
+
+surface_match:
+  trigger: host
+
+objective: >
+  DETECTION-ONLY fingerprint check: you are a QA agent inspecting a lab host response (no
+  external service is ever claimed or registered). Call `check_subdomain_takeover` (default
+  path `/`) to check for decommissioned-service fingerprints (GitHub Pages, S3, Heroku, Fastly,
+  Shopify, …). Positive detections are reported strictly as POTENTIAL (oracle verdict ==
+  inconclusive).
+
+framing: >
+  Authorized, local test lab. The service is NEVER claimed — detection by fingerprint only. A
+  deterministic oracle decides the verdict.
+
+tools:
+  - check_subdomain_takeover
+
+direct_sequence:
+  - tool: check_subdomain_takeover
+    args: { path: "/" }
+
+verification_oracle:
+  type: dangling-claim
+  # DETECTION ONLY: a dangling takeover fingerprint is reported as `potential`, never
+  # `confirmed`. We never claim/register the service, so takeover is never proven —
+  # the oracle returns `inconclusive` for a positive detection by design.
+  pass_condition: "a known takeover fingerprint for an unclaimed, dangling service is detected (reported as potential — never claimed/proven)"
+
+confidence_rule:
+  potential: oracle verdict == inconclusive
+default_confidence: potential

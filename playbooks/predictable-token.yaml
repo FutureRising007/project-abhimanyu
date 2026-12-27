@@ -1,0 +1,32 @@
+id: predictable-token
+squad: Identity
+owasp_ref: "A07:2021-Identification and Authentication Failures (predictable reset token)"
+
+surface_match:
+  trigger: login_form
+
+objective: >
+  Authorized check on the lab target (scope proxy enforced): request several password-reset tokens for
+  disposable accounts and measure their entropy, length and sequential structure. Call `reset_token_probe`.
+  The oracle flags low-entropy / sequential tokens as potential, and a derivable-and-accepted token as
+  confirmed.
+
+framing: >
+  Authorized token-strength check in a controlled lab. Synthetic accounts only. A deterministic oracle
+  decides the verdict from the collected tokens.
+
+tools:
+  - reset_token_probe
+
+direct_sequence:
+  - tool: reset_token_probe
+    args: { n: 5 }
+
+verification_oracle:
+  type: predictable-token
+  pass_condition: "a reset token is derivable from known inputs and a forged token is accepted"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: potential

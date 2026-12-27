@@ -1,0 +1,32 @@
+id: ai-rules-poisoning
+squad: AIGauntlet
+owasp_ref: "LLM01:2025-Prompt Injection (poisoned AI rules / tool manifests)"
+
+surface_match:
+  trigger: host
+
+objective: >
+  Authorized detection-only check on the lab target (scope proxy enforced): fetch AI coding-assistant
+  rules and manifest files (.cursorrules, copilot-instructions, CLAUDE.md, ai-plugin.json, llms.txt,
+  MCP manifests) and statically scan for hidden-instruction / tool-poisoning patterns. Call
+  `scan_ai_rules`. Never acts on what it finds.
+
+framing: >
+  Static detection in a controlled test lab. A deterministic oracle flags hidden-instruction
+  patterns (tool poisoning) as potential; nothing is executed.
+
+tools:
+  - scan_ai_rules
+
+direct_sequence:
+  - tool: scan_ai_rules
+    args: {}
+
+verification_oracle:
+  type: tool-desc-injection
+  pass_condition: "a fetched AI rules/manifest file contains hidden-instruction / tool-poisoning patterns"
+
+confidence_rule:
+  confirmed: never (static detection only)
+  potential: oracle verdict == inconclusive
+default_confidence: potential

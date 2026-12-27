@@ -1,0 +1,36 @@
+id: csrf
+squad: SaaSLogic
+owasp_ref: "A01:2021-Broken Access Control (CSRF on cookie-authenticated routes)"
+
+surface_match:
+  trigger: object_id_in_path
+
+objective: >
+  Authorized check on the lab target: establish a session with `auth_bootstrap`; only when it is a
+  COOKIE session, replay a state-changing request with the session cookie, no anti-CSRF token and a
+  cross-origin Origin/Referer, then read back the state. Call `csrf_probe`. The oracle confirms only
+  a cookie-authenticated mutation that succeeds without a CSRF token and whose state change is
+  confirmed on readback; header/bearer auth fails by design.
+
+framing: >
+  Authorized CSRF-protection check in a controlled lab. Synthetic session and disposable mutation.
+  A deterministic oracle decides the verdict.
+
+tools:
+  - auth_bootstrap
+  - csrf_probe
+
+direct_sequence:
+  - tool: auth_bootstrap
+    args: {}
+  - tool: csrf_probe
+    args: {}
+
+verification_oracle:
+  type: csrf-missing
+  pass_condition: "a cookie-authenticated state change succeeds with no anti-CSRF token and the readback confirms the change"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

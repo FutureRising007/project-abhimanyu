@@ -1,0 +1,31 @@
+id: directory-listing
+squad: Exposure
+owasp_ref: "A05:2021-Security Misconfiguration (directory listing enabled)"
+
+surface_match:
+  trigger: host
+
+objective: >
+  Authorized read-only HTTP GET check on the lab target (scope proxy enforced): call
+  `fetch_exposure_paths` on `["/uploads/", "/vendor/", "/static/", "/assets/", "/files/"]` to
+  check for web-server autoindex pages. The oracle matches autoindex markup signatures, never
+  status code alone.
+
+framing: >
+  Deterministic check in a controlled test lab. Non-LLM markup signature check.
+
+tools:
+  - fetch_exposure_paths
+
+direct_sequence:
+  - tool: fetch_exposure_paths
+    args: { paths: ["/uploads/", "/vendor/", "/static/", "/assets/", "/files/"] }
+
+verification_oracle:
+  type: directory-listing
+  pass_condition: "an HTTP 200 response body carries a recognised Index-of title/header signature together with directory href links"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

@@ -1,0 +1,38 @@
+id: sqli-error-based
+squad: WebExploit
+owasp_ref: "A03:2021-Injection (error-based SQLi)"
+
+surface_match:
+  trigger: query_param
+
+objective: >
+  You are an authorized security-QA agent verifying database query parameterization on the lab
+  target (scope proxy enforced). Send a harmless syntax-breaking probe (e.g. "')" or "'") to
+  check whether unescaped input triggers a database engine error signature in the response.
+  For a DISCOVERED query parameter, call `search_probe` (with `q` set to the probe). For a
+  route whose input is a PATH parameter (e.g. `/users/v1/{username}` in the surface map), call
+  `fetch_path` with `path` set to that route with the probe substituted for the parameter. The
+  non-LLM oracle inspects every recorded response for a DB error signature.
+
+framing: >
+  Authorized defensive input-handling check on a controlled lab target behind the scope proxy.
+  A deterministic non-LLM oracle decides the verdict from the recorded exchanges.
+
+tools:
+  - search_probe
+  - fetch_path
+
+# direct_sequence is the deterministic CI smoke test (Juice-Shop product search); against an
+# unknown URL prefer --mode agent, which injects into the discovered query/path parameter.
+direct_sequence:
+  - tool: search_probe
+    args: { q: "')" }
+
+verification_oracle:
+  type: error-signature
+  pass_condition: "a database engine error signature appears in the response body"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

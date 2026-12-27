@@ -1,0 +1,35 @@
+id: bfla-authed
+squad: SaaSLogic
+owasp_ref: "API5:2023-Broken Function Level Authorization"
+
+surface_match:
+  trigger: object_id_in_path
+
+objective: >
+  You are an authorized API-security agent. Establish a normal low-privilege session with
+  `auth_bootstrap`, then call `bfla_probe` against a privileged/admin function discovered in the
+  surface map (e.g. an admin or `_debug` route). The oracle proves broken function-level
+  authorization when the normal session reaches privileged data an unauthenticated caller cannot.
+
+framing: >
+  Authorized access-control correctness check on a controlled lab target. All accounts are
+  disposable synthetic test accounts. A deterministic oracle decides the verdict.
+
+tools:
+  - auth_bootstrap
+  - bfla_probe
+
+direct_sequence:
+  - tool: auth_bootstrap
+    args: {}
+  - tool: bfla_probe
+    args: { admin_path: "/users/v1/_debug" }
+
+verification_oracle:
+  type: priv-function-access
+  pass_condition: "a low-privilege session invokes a privileged/admin function and receives privileged data (unauth baseline denied or the function is admin-scoped)"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

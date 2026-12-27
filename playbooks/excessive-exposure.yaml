@@ -1,0 +1,35 @@
+id: excessive-exposure
+squad: SaaSLogic
+owasp_ref: "API3:2023-Broken Object Property Level Authorization (excessive data exposure)"
+
+surface_match:
+  trigger: object_id_in_path
+
+objective: >
+  Authorized API-security check on the lab target: establish a normal session with `auth_bootstrap`,
+  then call `data_exposure_probe` on a user/collection endpoint from the surface map. The oracle
+  proves excessive data exposure when the response carries credential-class fields (passwords,
+  hashes, tokens) with real values.
+
+framing: >
+  Authorized read-side object-property check in a controlled lab. A deterministic oracle decides
+  the verdict from the recorded response.
+
+tools:
+  - auth_bootstrap
+  - data_exposure_probe
+
+direct_sequence:
+  - tool: auth_bootstrap
+    args: {}
+  - tool: data_exposure_probe
+    args: { endpoint: "/users/v1/_debug" }
+
+verification_oracle:
+  type: excessive-exposure
+  pass_condition: "an HTTP 200 response exposes a credential-class field with a real value"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

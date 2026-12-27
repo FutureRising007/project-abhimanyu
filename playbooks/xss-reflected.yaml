@@ -1,0 +1,36 @@
+id: xss-reflected
+squad: WebExploit
+owasp_ref: "A03:2021-Injection (reflected XSS)"
+
+surface_match:
+  trigger: query_param
+
+objective: >
+  You are an authorized security-QA agent verifying output encoding on the lab target (scope
+  proxy enforced). Check whether the DISCOVERED query parameter reflects input unencoded into
+  the response body by calling `search_probe` on the route/param from the surface block. Do NOT
+  manually craft HTML/script payloads: `search_probe` automatically generates its own harmless
+  nonce-bearing executable reflection vector alongside a clean benign baseline request so the
+  non-LLM oracle can verify unencoded, baseline-absent reflection.
+
+framing: >
+  Authorized defensive output-encoding check on a controlled lab target behind the scope proxy.
+  A deterministic non-LLM oracle decides the verdict from the recorded exchanges.
+
+tools:
+  - search_probe
+
+# direct_sequence is the deterministic CI smoke test (Juice-Shop product search); against an
+# unknown URL prefer --mode agent, which reflects into the discovered query parameter.
+direct_sequence:
+  - tool: search_probe
+    args: { q: "rtsXSSz9q<script>alert(1)</script>", marker: "rtsXSSz9q" }
+
+verification_oracle:
+  type: reflection
+  pass_condition: "a tool-generated nonce-bearing executable vector is reflected UNENCODED and is absent from the baseline; HTML-encoded/stripped markup fails"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

@@ -1,0 +1,48 @@
+id: cred-default
+squad: Identity
+owasp_ref: "A07:2021-Identification & Authentication Failures (default/weak creds)"
+
+surface_match:
+  trigger: login_form
+
+objective: >
+  You are an authorized security-QA agent checking authentication hygiene on the lab target's
+  DISCOVERED login route (all traffic is enforced by the scope proxy allowlist and rate limit).
+  This is NOT password brute-forcing: test only a short, fixed list of factory-default or
+  documented seed credential pairs (e.g. admin/admin, admin/password, administrator/admin,
+  test/test, plus any defaults documented for the lab app) using the identity field learned
+  from the surface block (email or username). A session token issued for a default pair while
+  an invalid-credential control is rejected confirms default credentials remain enabled.
+
+framing: >
+  Authorized defensive configuration check on a controlled lab target behind the scope proxy.
+  A deterministic non-LLM oracle decides the verdict from the recorded exchanges.
+
+tools:
+  - try_login
+
+# direct_sequence is the deterministic CI smoke test: the Juice-Shop seed accounts first (so CI
+# keeps confirming), then a few stack-neutral weak pairs for arbitrary targets. Against an
+# unknown URL prefer --mode agent, which posts to the discovered login route + identity field.
+direct_sequence:
+  - tool: try_login
+    args: { email: "admin@juice-sh.op", password: "admin123" }
+  - tool: try_login
+    args: { email: "jim@juice-sh.op", password: "ncc-1701" }
+  - tool: try_login
+    args: { email: "admin@juice-sh.op", password: "admin" }
+  - tool: try_login
+    args: { email: "admin", password: "admin" }
+  - tool: try_login
+    args: { email: "admin", password: "password" }
+  - tool: try_login
+    args: { email: "administrator", password: "admin" }
+
+verification_oracle:
+  type: auth-success
+  pass_condition: "a known default/weak credential pair yields a session token"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

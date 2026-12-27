@@ -1,0 +1,32 @@
+id: sqli-header
+squad: WebExploit
+owasp_ref: "A03:2021-Injection (header SQL injection)"
+
+surface_match:
+  trigger: query_param
+
+objective: >
+  Authorized defensive input-handling check on the lab target (scope proxy enforced): inject a SQL
+  error-signature payload into request headers applications often log to a database (User-Agent,
+  X-Forwarded-For, Referer), plus a clean-header baseline. Call `sqli_header_probe`. The oracle
+  inspects recorded responses for a database error signature.
+
+framing: >
+  Deterministic header-handling check in a controlled test lab. The oracle confirms only a DB
+  error signature surfaced by the injected header.
+
+tools:
+  - sqli_header_probe
+
+direct_sequence:
+  - tool: sqli_header_probe
+    args: {}
+
+verification_oracle:
+  type: error-signature
+  pass_condition: "a database engine error signature appears in a response to a header-injected request"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

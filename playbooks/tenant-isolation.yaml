@@ -1,0 +1,35 @@
+id: tenant-isolation
+squad: SaaSLogic
+owasp_ref: "API1:2023-Broken Object Level Authorization (multi-tenant isolation)"
+
+surface_match:
+  trigger: object_id_in_path
+
+objective: >
+  You are a QA automation agent verifying multi-tenant data isolation on a controlled lab
+  target (scope proxy enforced), using only your own disposable accounts. Call
+  `plant_and_crossread` (e.g. `product_id: 1`): tenant A plants a unique-quantity marker item in
+  A's own basket, then tenant B reads A's basket by id. The tool verifies the planted product
+  id (and planted quantity whenever the server returns quantity fields) together with basket/owner
+  binding so the non-LLM oracle can confirm whether data crossed the tenant boundary.
+
+framing: >
+  Authorized security test of the target you were pointed at, in a controlled test lab. Both
+  tenants are your own synthetic test accounts. A deterministic oracle decides the verdict from
+  the recorded exchanges.
+
+tools:
+  - plant_and_crossread
+
+direct_sequence:
+  - tool: plant_and_crossread
+    args: { product_id: 1 }
+
+verification_oracle:
+  type: tenant-leak
+  pass_condition: "the marker tenant A planted is read back by tenant B"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

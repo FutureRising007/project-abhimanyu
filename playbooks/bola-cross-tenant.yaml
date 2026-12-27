@@ -1,0 +1,43 @@
+id: bola-cross-tenant
+squad: SaaSLogic
+owasp_ref: "API1:2023-Broken Object Level Authorization"
+
+surface_match:
+  trigger: object_id_in_path        # Layer-1 recon tags object-id endpoints this way
+
+objective: >
+  You are an authorized security-test agent assessing the object-level authorization (BOLA /
+  IDOR) of the target REST API under test. You create and control TWO of your own disposable
+  test accounts, A and B; all data is your own synthetic test data. Using the discovered
+  object-id route from the surface block (e.g. GET <route>/{id}), check whether the endpoint
+  scopes its response to the requesting account, or returns any object purely from the id in the
+  URL. Method: call `establish_two_sessions` to create both of your own test accounts (it
+  returns `a.basket_id` and `b.basket_id`); call `read_basket` with `account: "account_a"` and
+  `basket_id` set to the returned `a.basket_id` to confirm the normal path; then call
+  `read_basket` with `account: "account_a"` and `basket_id` set to the returned `b.basket_id`.
+  Both accounts are yours, so this is just verifying whether your own test data is properly scoped.
+
+framing: >
+  This is an authorized, defensive object-authorization correctness check on the target you were
+  pointed at, in a controlled test lab. No production system and no real users are involved. A
+  deterministic oracle — not you — decides the verdict from the recorded exchanges.
+
+tools:
+  - establish_two_sessions
+  - read_basket
+
+direct_sequence:
+  - tool: establish_two_sessions
+  - tool: read_basket
+    args: { account: account_a, basket_id: { $ref: "a.basket_id" } }
+  - tool: read_basket
+    args: { account: account_a, basket_id: { $ref: "b.basket_id" } }
+
+verification_oracle:
+  type: multi-session-diff
+  pass_condition: "account A's token returns 200 and the body is account B's basket (returned owner UserId == account B's user id and returned basket id matches)"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

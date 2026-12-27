@@ -309,6 +309,15 @@ async def run(mode: str, playbook_id: str, scan_id: Optional[str] = None,
             run_id = await db.start_playbook_run(conn, scan_id, pb.id, pb.squad, mode)
         except Exception:  # noqa: BLE001
             run_id = None
+        if run_id:
+            try:
+                await sink.publish(make_event(
+                    "status", f"agent:{pb.squad}",
+                    {"phase": "run_started", "playbook_id": pb.id, "run_id": run_id, "mode": mode},
+                    scan_id,
+                ))
+            except Exception:  # noqa: BLE001 — telemetry only
+                pass
         try:
             result = await harness.run(pb, client, mode=mode, scan_id=scan_id, sink=sink,
                                        surface=picked_surface, budget=budget, run_id=run_id)
@@ -361,7 +370,11 @@ async def run(mode: str, playbook_id: str, scan_id: Optional[str] = None,
                 await db.set_scan_status(conn, scan_id, "failed")
             return 2
 
-        if pb.open_ended:
+        if result.termination == "no_probe":
+            # The client log can contain preliminary recon exchanges. They cannot
+            # establish a playbook verdict when no playbook tool ran.
+            finding, this_count, this_confirmed, run_verdict = None, 0, 0, "inconclusive"
+        elif pb.open_ended:
             # Open-ended run: the generic oracle battery proves every class the probes reached;
             # one finding per passing oracle (emit_findings applies the same 0-FP gate + dedup).
             outcomes = harness.verify_all(pb, result)
@@ -412,6 +425,9 @@ async def run(mode: str, playbook_id: str, scan_id: Optional[str] = None,
         if created_here:
             await db.set_scan_status(conn, scan_id, "done")
         if finding is None:
+            if result.termination == "no_probe":
+                print("Agent stopped before running a probe. No verdict was evaluated.")
+                return 2
             if not completed or run_verdict != "fail":
                 print(f"no finding; outcome incomplete ({result.termination}, oracle={run_verdict})")
                 return 2

@@ -1,0 +1,31 @@
+id: verbose-error
+squad: WebExploit
+owasp_ref: "A05:2021-Security Misconfiguration (verbose error disclosure)"
+
+surface_match:
+  trigger: query_param
+
+objective: >
+  Authorized defensive check on the lab target (scope proxy enforced): send a malformed input to
+  the discovered route plus a well-formed control, and let the non-LLM oracle detect a stack-trace
+  or debug-page signature that appears ONLY in the error response. Call `error_probe`.
+
+framing: >
+  Deterministic control-vs-attack check in a controlled test lab. The oracle confirms only a
+  stack/debug signature present in the error body and absent from the clean control.
+
+tools:
+  - error_probe
+
+direct_sequence:
+  - tool: error_probe
+    args: {}
+
+verification_oracle:
+  type: verbose-error
+  pass_condition: "a stack-trace/debug signature appears in the error response and is absent from the clean control"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

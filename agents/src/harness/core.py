@@ -447,7 +447,7 @@ class GenericHarness:
                     break
                 operation, argument = llm.send_tool_results, results
             else:
-                termination = "no_tool_response"
+                termination = "no_probe" if tool_calls_made == 0 else "no_tool_response"
                 break
 
         res.termination = termination

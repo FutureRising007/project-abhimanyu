@@ -1,0 +1,32 @@
+id: padding-oracle
+squad: Identity
+owasp_ref: "A02:2021-Cryptographic Failures (CBC padding oracle)"
+
+surface_match:
+  trigger: query_param
+
+objective: >
+  Authorized crypto check on the lab target (scope proxy enforced): given a CBC-looking token, send the
+  unmodified token plus last-byte-flipped and early-byte-flipped variants. Call `padding_oracle_probe`.
+  The oracle reports a likely padding oracle when the responses fall into distinguishable classes
+  (detection-tier; a bounded decrypt would be required to confirm).
+
+framing: >
+  Deterministic padding-oracle detection in a controlled test lab. We stop at proving the oracle's
+  existence (response-class distinguishability); no full decrypt is attempted by default.
+
+tools:
+  - padding_oracle_probe
+
+direct_sequence:
+  - tool: padding_oracle_probe
+    args: {}
+
+verification_oracle:
+  type: padding-oracle
+  pass_condition: "a bounded single-block decrypt succeeds via the padding oracle"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: potential

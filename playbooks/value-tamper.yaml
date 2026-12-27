@@ -1,0 +1,35 @@
+id: value-tamper
+squad: SaaSLogic
+owasp_ref: "API6:2023-Unrestricted Access to Sensitive Business Flows (parameter tampering)"
+
+surface_match:
+  trigger: object_id_in_path
+
+objective: >
+  Authorized business-logic check on the lab target: establish a session with `auth_bootstrap`, then
+  submit a state-changing action with a client-supplied value the server should own (price, quantity,
+  discount) and read the resulting state. Call `tamper_probe`. The oracle confirms only when the
+  readback state reflects the tampered value rather than the legitimate figure.
+
+framing: >
+  Authorized server-authority check in a controlled lab. Synthetic accounts and disposable actions.
+  A deterministic oracle decides the verdict from the state readback.
+
+tools:
+  - auth_bootstrap
+  - tamper_probe
+
+direct_sequence:
+  - tool: auth_bootstrap
+    args: {}
+  - tool: tamper_probe
+    args: { field: "price", tampered_value: 0.01 }
+
+verification_oracle:
+  type: value-tamper
+  pass_condition: "the resulting server state reflects the client-supplied tampered value and not the legitimate value"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

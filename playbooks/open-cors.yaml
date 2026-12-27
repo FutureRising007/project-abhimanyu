@@ -1,0 +1,30 @@
+id: open-cors
+squad: Exposure
+owasp_ref: "A05:2021-Security Misconfiguration (CORS policy)"
+
+surface_match:
+  trigger: host
+
+objective: >
+  Authorized read-only HTTP GET check on the lab target (scope proxy enforced): call `probe_cors`
+  on `["/", "/api/users"]` with `origin: "https://evil.example"` (a benign non-resolving
+  sentinel) to inspect Access-Control-Allow-Origin / Allow-Credentials headers via the non-LLM oracle.
+
+framing: >
+  Deterministic header check in a controlled test lab. Bare wildcard without credentials is not treated as confirmed.
+
+tools:
+  - probe_cors
+
+direct_sequence:
+  - tool: probe_cors
+    args: { paths: ["/", "/api/users"], origin: "https://evil.example" }
+
+verification_oracle:
+  type: open-cors
+  pass_condition: "response reflects our supplied attacker Origin in Access-Control-Allow-Origin together with Access-Control-Allow-Credentials: true"
+
+confidence_rule:
+  confirmed: oracle verdict == pass (credentialed reflection of attacker Origin)
+  potential: oracle verdict == inconclusive (origin reflection without credentials, or wildcard+credentials header conflict)
+default_confidence: confirmed

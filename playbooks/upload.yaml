@@ -1,0 +1,32 @@
+id: upload
+squad: WebExploit
+owasp_ref: "A05:2021-Security Misconfiguration (unrestricted file upload)"
+
+surface_match:
+  trigger: host
+
+objective: >
+  Authorized defensive check on the lab target (scope proxy enforced): upload a benign-but-disallowed
+  file carrying a unique nonce, then fetch it back. Call `upload_probe`. The oracle confirms only when
+  the server accepted the file and serves it back with a dangerous/inline content-type. No code is
+  executed and no RCE is claimed.
+
+framing: >
+  Deterministic upload-validation check in a controlled test lab. The nonce ties the fetched file to
+  our upload; the finding is "unrestricted upload + retrievable", which the oracle proves.
+
+tools:
+  - upload_probe
+
+direct_sequence:
+  - tool: upload_probe
+    args: {}
+
+verification_oracle:
+  type: upload-accepted
+  pass_condition: "a disallowed file is accepted (2xx) and served back carrying our nonce with an executable/inline content-type"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

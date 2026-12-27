@@ -1,0 +1,20 @@
+# Keep secrets, host caches/venvs, and huge host directories OUT of build contexts.
+.git
+.gitignore
+.env
+**/.env
+**/.env.*
+!**/.env.example
+**/.venv
+**/venv
+**/__pycache__
+**/.pytest_cache
+**/*.pyc
+**/*.pyo
+frontend/node_modules
+frontend/dist
+node_modules
+**/reports
+scratchpad
+*.exe
+docs

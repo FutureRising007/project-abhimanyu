@@ -30,9 +30,10 @@ npm-debug.log*
 # --- Docker / data ---
 *.pid
 
-# --- editors / OS ---
+# --- editors / OS / local agent config ---
 .vscode/
 .idea/
+.claude/
 .DS_Store
 Thumbs.db
 

@@ -1,0 +1,35 @@
+id: race
+squad: SaaSLogic
+owasp_ref: "API4:2023-Unrestricted Resource Consumption (race condition / limit overrun)"
+
+surface_match:
+  trigger: object_id_in_path
+
+objective: >
+  Authorized check on the lab target (scope proxy enforced, bounded burst): establish a session with
+  `auth_bootstrap`, then fire a bounded burst of concurrent identical requests at a once-only action and
+  read back the resulting counter. Call `race_probe`. The oracle confirms a limit overrun only when a
+  once-only action succeeds more than its allowed maximum.
+
+framing: >
+  Authorized concurrency check in a controlled lab. Bounded request count; a deterministic oracle decides
+  the verdict from the success count / counter delta.
+
+tools:
+  - auth_bootstrap
+  - race_probe
+
+direct_sequence:
+  - tool: auth_bootstrap
+    args: {}
+  - tool: race_probe
+    args: { n: 20, allowed_max: 1 }
+
+verification_oracle:
+  type: limit-overrun
+  pass_condition: "a once-only action succeeds at least twice, or a counter moves by more than one"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

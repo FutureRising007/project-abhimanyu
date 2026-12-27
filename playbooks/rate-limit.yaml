@@ -1,0 +1,32 @@
+id: rate-limit
+squad: Identity
+owasp_ref: "API4:2023-Unrestricted Resource Consumption (no rate limiting)"
+
+surface_match:
+  trigger: login_form
+
+objective: >
+  Authorized check on the lab target (scope proxy enforced, bounded volume): send a bounded burst
+  of failed logins to the discovered login route and check for throttling (429/423). Call
+  `rate_probe`. The oracle reports rate-limit absence (potential), or confirms when a valid login
+  still succeeds unthrottled after the burst.
+
+framing: >
+  Authorized authentication-hardening check in a controlled lab. Bounded request volume. A
+  deterministic oracle decides the verdict from the recorded statuses.
+
+tools:
+  - rate_probe
+
+direct_sequence:
+  - tool: rate_probe
+    args: { m: 15 }
+
+verification_oracle:
+  type: no-rate-limit
+  pass_condition: "many rapid auth attempts with no 429/423 throttling (confirmed when a valid login still succeeds unthrottled)"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

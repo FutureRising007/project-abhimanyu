@@ -221,7 +221,7 @@ class _ModeFakeConn:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider_error", [LLMUnavailable, LLMError])
+@pytest.mark.parametrize("provider_error", [LLMUnavailable, LLMError, None])
 async def test_run_scan_llm_fallback_uses_resolved_base_and_reports_actual_mode(monkeypatch, capsys, provider_error):
     cfg = load_config()
     # Config's fallback target_base is deliberately DIFFERENT from the scan's DB target.
@@ -259,10 +259,14 @@ async def test_run_scan_llm_fallback_uses_resolved_base_and_reports_actual_mode(
         async def run(self, pb, client, *, mode="agent", **_kw):
             run_modes.append(mode)
             if mode == "agent":
+                if provider_error is None:
+                    return HarnessResult(playbook_id=pb.id, mode=mode, blackboard={}, exchanges=[],
+                                         termination="no_probe")
                 raise provider_error("fixture provider failure")
             return HarnessResult(playbook_id=pb.id, mode="direct", blackboard={}, exchanges=[])
 
         def verify(self, _pb, _res):
+            assert provider_error is not None, "a run without probes must not call the oracle"
             return OracleOutcome(
                 OracleResult(oracle="multi-session-diff", verdict="inconclusive", detail="partial"),
                 evidence_index=None, location=Location(endpoint="/rest/x"))
@@ -308,6 +312,20 @@ async def test_run_scan_llm_fallback_uses_resolved_base_and_reports_actual_mode(
 
     rc = await rs.run("agent", "bola-cross-tenant", scan_id="11111111-1111-4111-8111-111111111111")
     out = capsys.readouterr().out
+    if provider_error is None:
+        assert rc == 2 and conn.closed
+        assert run_modes == ["agent"]
+        assert finish_calls[0][0] == "error"
+        assert finish_calls[0][1]["oracle_verdict"] == "inconclusive"
+        assert finish_calls[0][1]["finding_id"] is None
+        assert '"termination": "no_probe"' in finish_calls[0][1]["detail"]
+        assert "Agent stopped before running a probe" in out
+        assert any(isinstance(event.data, dict) and event.data.get("phase") == "run_finished"
+                   and event.data.get("termination") == "no_probe" for event in published)
+        starts = [event.data for event in published
+                  if isinstance(event.data, dict) and event.data.get("phase") == "run_started"]
+        assert len(starts) == 1 and starts[0]["mode"] == "agent" and starts[0]["run_id"]
+        return
     if provider_error is LLMError:
         assert rc == 2
         assert run_modes == ["agent"]

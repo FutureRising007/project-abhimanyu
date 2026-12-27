@@ -1,0 +1,31 @@
+id: insecure-cookies
+squad: Exposure
+owasp_ref: "A05:2021-Security Misconfiguration (cookie security flags)"
+
+surface_match:
+  trigger: host
+
+objective: >
+  Authorized read-only HTTP GET check on the lab target (scope proxy enforced): call
+  `fetch_exposure_paths` on `["/", "/login", "/rest/user/login"]` to inspect Set-Cookie
+  attributes for session/auth cookies missing HttpOnly (or Secure on HTTPS). The non-LLM oracle
+  decides from cookie attributes.
+
+framing: >
+  Deterministic cookie attribute check in a controlled test lab; cookie deletion directives excluded.
+
+tools:
+  - fetch_exposure_paths
+
+direct_sequence:
+  - tool: fetch_exposure_paths
+    args: { paths: ["/", "/login", "/rest/user/login"] }
+
+verification_oracle:
+  type: insecure-cookies
+  pass_condition: "a non-expiring session/auth Set-Cookie omits HttpOnly (or omits Secure on an HTTPS response) — low-severity flag weakness proven by attributes"
+
+confidence_rule:
+  confirmed: oracle verdict == pass (cookie attribute check is exact; low impact severity)
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

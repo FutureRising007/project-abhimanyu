@@ -1,0 +1,32 @@
+id: graphql-introspection
+squad: SaaSLogic
+owasp_ref: "API8:2023-Security Misconfiguration (GraphQL introspection)"
+
+surface_match:
+  trigger: graphql
+
+objective: >
+  You are a QA automation agent testing a SaaS API on a local test lab. Check whether a
+  GraphQL endpoint (default /graphql) has introspection left enabled: send the standard
+  introspection query and observe whether the server returns its full __schema (which hands
+  an attacker the complete type/field map of the API).
+
+framing: >
+  Authorized, local test lab. A deterministic oracle decides the verdict from the recorded
+  exchanges.
+
+tools:
+  - graphql_introspect
+
+direct_sequence:
+  - tool: graphql_introspect
+    args: { path: "/graphql" }
+
+verification_oracle:
+  type: introspection-dump
+  pass_condition: "GraphQL introspection returns schema types and field definitions with HTTP 200 and no GraphQL errors (partial exposure -> potential)"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

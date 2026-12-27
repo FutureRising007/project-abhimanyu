@@ -1,0 +1,34 @@
+id: open-redirect
+squad: Exposure
+owasp_ref: "A01:2021-Broken Access Control (unvalidated redirect)"
+
+surface_match:
+  trigger: query_param
+
+objective: >
+  Authorized read-only HTTP GET check on the lab target (scope proxy enforced): call
+  `probe_open_redirect` with `paths: ["/", "/login"]`, `params: ["url", "redirect", "next"]`,
+  and `sentinel: "https://redirect-canary.invalid/cb"` (a reserved non-resolving sentinel;
+  redirects are never followed) to inspect whether 3xx Location headers echo that exact origin.
+
+framing: >
+  Deterministic redirect check in a controlled test lab. Redirects are never followed; reserved .invalid sentinel never resolves.
+
+tools:
+  - probe_open_redirect
+
+direct_sequence:
+  - tool: probe_open_redirect
+    args:
+      paths: ["/", "/login"]
+      params: [url, redirect, next]
+      sentinel: "https://redirect-canary.invalid/cb"
+
+verification_oracle:
+  type: open-redirect
+  pass_condition: "a 3xx response Location header redirects to our exact supplied external sentinel origin (relative or unrelated-origin redirects rejected)"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

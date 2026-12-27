@@ -1,0 +1,32 @@
+id: ssrf
+squad: WebExploit
+owasp_ref: "A10:2021-Server-Side Request Forgery"
+
+surface_match:
+  trigger: query_param
+
+objective: >
+  Authorized check on the lab target (scope proxy enforced; off-scope egress forbidden by policy): ask a
+  server-side fetcher to load a unique out-of-band canary URL, and as an in-scope fallback point it at a
+  known resource vs a non-existent one. Call `ssrf_probe`. The oracle confirms on a canary callback; an
+  in-band fetch differential is reported as potential.
+
+framing: >
+  Authorized SSRF check in a controlled lab. The scope proxy blocks off-target/metadata egress; only an
+  OOB canary callback confirms, matching the deterministic oracle.
+
+tools:
+  - ssrf_probe
+
+direct_sequence:
+  - tool: ssrf_probe
+    args: {}
+
+verification_oracle:
+  type: ssrf-oob
+  pass_condition: "the target fetches our unique canary URL (out-of-band callback)"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

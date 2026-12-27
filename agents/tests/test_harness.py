@@ -274,6 +274,31 @@ async def test_provider_refusal_stops_without_tools_or_followup(turn):
     assert all("private refusal" not in event.model_dump_json() for event in sink.events)
 
 
+async def test_agent_reports_no_probe_when_model_stops_before_any_tool_runs():
+    llm = FakeLLM([AssistantTurn(text="No action taken.")])
+    sink = InMemoryEventSink()
+    result = await GenericHarness(_toolbox()).run(
+        _playbook(), SimpleNamespace(log=[]), llm_client=llm, sink=sink)
+
+    assert result.termination == "no_probe"
+    assert result.exchanges == [] and "pinged" not in result.blackboard
+    assert llm.i == 1
+    assert any(isinstance(event.data, dict) and event.data.get("termination") == "no_probe"
+               for event in sink.events)
+
+
+async def test_agent_distinguishes_stopping_after_a_tool_from_no_probe():
+    llm = FakeLLM([
+        AssistantTurn(text="", tool_calls=[ToolCall("1", "ping", {})]),
+        AssistantTurn(text="No further action."),
+    ])
+    result = await GenericHarness(_toolbox()).run(
+        _playbook(), SimpleNamespace(log=[]), llm_client=llm)
+
+    assert result.termination == "no_tool_response"
+    assert result.blackboard["pinged"]
+
+
 async def test_request_cap_stops_inside_tool_and_skips_followup():
     toolbox = _toolbox()
     sent = []

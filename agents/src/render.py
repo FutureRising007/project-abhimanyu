@@ -50,7 +50,7 @@ def write_html(scan_id: str, target: str, findings: list[dict[str, Any]], out_di
         </div>""")
 
     doc = f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>Red-Team Swarm — scan {scan_id[:8]}</title>
+<html lang="en"><head><meta charset="utf-8"><title>Abhimanyu — scan {scan_id[:8]}</title>
 <style>
   body{{background:#0b0f17;color:#e5e7eb;font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;margin:0;padding:32px}}
   h1{{font-size:18px;margin:0 0 4px}} .sub{{color:#94a3b8;margin-bottom:24px}}
@@ -63,7 +63,7 @@ def write_html(scan_id: str, target: str, findings: list[dict[str, Any]], out_di
   details{{margin-top:8px}} summary{{cursor:pointer;color:#93c5fd}}
   pre{{background:#0b0f17;border:1px solid #1f2937;border-radius:8px;padding:12px;overflow:auto;white-space:pre-wrap}}
 </style></head><body>
-  <h1>AI Red-Team Swarm — scan report</h1>
+  <h1>Abhimanyu — An Autonomous red-team swarm — scan report</h1>
   <div class="sub">scan {scan_id} &middot; target {html.escape(target)} &middot; {len(findings)} finding(s) &middot; discovery &amp; proof only</div>
   {''.join(cards) or '<div class="sub">No findings.</div>'}
 </body></html>"""

@@ -1,0 +1,33 @@
+id: dependency-confusion
+squad: SupplyChain
+owasp_ref: "A06:2021 Vulnerable & Outdated Components (dependency confusion)"
+
+surface_match:
+  trigger: file_param
+
+objective: >
+  DETECTION-ONLY manifest review: you are a QA agent inspecting a lab target's dependency
+  manifest (no public registry is queried and no package is registered). Call
+  `scan_dependency_confusion` on the manifest path (e.g. `/ftp/package.json.bak%2500.md`) to
+  flag scoped/internal package names that are dependency-confusion candidates. Positive
+  detections are reported strictly as POTENTIAL.
+
+framing: >
+  Authorized, local test lab. DETECTION-ONLY: never queries a public registry and never registers a
+  package, so findings are reported as POTENTIAL. A deterministic oracle decides the verdict.
+
+tools:
+  - scan_dependency_confusion
+
+direct_sequence:
+  - tool: scan_dependency_confusion
+    args: { path: "/ftp/package.json.bak%2500.md" }
+
+verification_oracle:
+  type: manifest-confusion
+  pass_condition: "a scoped/internal package is a dependency-confusion candidate"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: potential

@@ -1,0 +1,31 @@
+id: sqli-blind
+squad: WebExploit
+owasp_ref: "A03:2021-Injection (blind SQL injection, time-based)"
+
+surface_match:
+  trigger: query_param
+
+objective: >
+  Authorized defensive check on the lab target (scope proxy enforced, bounded samples): probe a
+  discovered parameter for time-based blind SQL injection. Call `sqli_blind_probe`. The oracle
+  confirms injection only when the response delay scales with the requested sleep across samples.
+
+framing: >
+  Deterministic timing check in a controlled test lab. Zero-delay control plus two sleeps; a single
+  slow response never confirms — only a delay that tracks the requested value.
+
+tools:
+  - sqli_blind_probe
+
+direct_sequence:
+  - tool: sqli_blind_probe
+    args: { A: 3, B: 6, samples: 3 }
+
+verification_oracle:
+  type: blind-sqli
+  pass_condition: "the response delay scales with the requested sleep across repeated samples against a zero-delay control"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

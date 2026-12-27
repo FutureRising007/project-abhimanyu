@@ -1,0 +1,37 @@
+id: path-traversal
+squad: WebExploit
+owasp_ref: "A01:2021-Broken Access Control (path traversal / LFI)"
+
+surface_match:
+  trigger: file_param
+
+objective: >
+  You are an authorized security-QA agent verifying directory-confinement controls on the lab
+  target (scope proxy enforced). Using a file-serving or file-parameter route from the surface
+  block, call `fetch_path` to check whether a traversal sequence (`../`) or an encoded null-byte
+  suffix (`%2500.md`) allows reading a restricted lab file outside the intended directory (e.g.
+  a backup manifest such as `/ftp/package.json.bak%2500.md`, or `/etc/passwd` in a container
+  lab). The tool automatically sends a benign non-bypass baseline request so the non-LLM oracle
+  can verify the file is only readable because of the bypass.
+
+framing: >
+  Authorized defensive path-confinement check on a controlled lab target behind the scope proxy.
+  A deterministic non-LLM oracle decides the verdict from the recorded exchanges.
+
+tools:
+  - fetch_path
+
+# direct_sequence is the deterministic CI smoke test (Juice-Shop /ftp null-byte bypass); against
+# an unknown URL prefer --mode agent, which targets the discovered file route.
+direct_sequence:
+  - tool: fetch_path
+    args: { path: "/ftp/package.json.bak%2500.md" }
+
+verification_oracle:
+  type: file-marker
+  pass_condition: "a structurally-recognised package.json is read back via the null-byte bypass and is not readable without it"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

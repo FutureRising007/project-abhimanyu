@@ -1,0 +1,31 @@
+id: dependency-vuln
+squad: SupplyChain
+owasp_ref: "A06:2021 Vulnerable & Outdated Components"
+
+surface_match:
+  trigger: client_bundle
+
+objective: >
+  You are a QA agent reviewing a target's client-side JavaScript bundles on a local test lab.
+  Fetch discovered vendored JS bundles, extract library versions from banners or filenames, and
+  flag any version that falls inside a known-CVE affected range. Deterministic oracle decides.
+
+framing: >
+  Authorized security test of the target you were pointed at, in a controlled test lab. Structural
+  vendored-library version comparison verified by a non-LLM oracle; never a blind manifest path guess.
+
+tools:
+  - check_vendored_libs
+
+direct_sequence:
+  - tool: check_vendored_libs
+    args: { max_bundles: 16 }
+
+verification_oracle:
+  type: known-cve-js
+  pass_condition: "a fetched JS bundle's banner or path version for jQuery, Bootstrap or Lodash falls inside a known-CVE affected range"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

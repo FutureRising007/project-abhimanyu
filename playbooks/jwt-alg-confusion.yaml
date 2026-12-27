@@ -1,0 +1,35 @@
+id: jwt-alg-confusion
+squad: Identity
+owasp_ref: "A02:2021-Cryptographic Failures (JWT RS256->HS256 algorithm confusion)"
+
+surface_match:
+  trigger: jwt
+
+objective: >
+  Authorized crypto check on the lab target: establish a session with `auth_bootstrap` to obtain a
+  real token, then call `jwt_alg_confusion_probe`. It fetches the server's RSA public key (JWKS/PEM),
+  rewrites the token to HS256, elevates a claim, signs with the public-key bytes (tried in common
+  encodings), and replays against a protected route. The oracle confirms via forged-token acceptance.
+
+framing: >
+  Authorized key-handling check in a controlled lab. Uses only the server's PUBLIC key; the forged
+  token is replayed once per key encoding. A deterministic oracle decides the verdict.
+
+tools:
+  - auth_bootstrap
+  - jwt_alg_confusion_probe
+
+direct_sequence:
+  - tool: auth_bootstrap
+    args: {}
+  - tool: jwt_alg_confusion_probe
+    args: {}
+
+verification_oracle:
+  type: forged-token-accept
+  pass_condition: "a token forged by signing HS256 with the server's public key is accepted (2xx authenticated body) while the unauthenticated baseline is denied"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

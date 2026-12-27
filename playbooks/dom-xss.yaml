@@ -1,0 +1,36 @@
+id: dom-xss
+squad: WebExploit
+owasp_ref: "A03:2021-Injection (DOM-based / client-side XSS)"
+
+surface_match:
+  trigger: query_param
+
+objective: >
+  You are an authorized security-test agent assessing the target application for CLIENT-SIDE /
+  DOM-based XSS — the kind that never reflects in the HTTP response body because the parameter is
+  written into the live DOM by client-side JavaScript (e.g. an iframe src, a title, a template
+  slot). Use dom_xss_probe against the discovered query parameter: it renders executable vectors
+  in a headless browser (through the scope proxy) and records whether any vector actually EXECUTED
+  in the DOM. If several query parameters are discovered in the surface map, probe each in turn.
+
+framing: >
+  Authorized security test of the target you were pointed at, in a controlled test lab. A
+  deterministic oracle decides the verdict from the recorded DOM-execution evidence.
+
+tools:
+  - dom_xss_probe
+
+# direct_sequence drives the probe against the discovered query surface deterministically; against
+# an unknown URL prefer --mode agent so the agent can pivot across every discovered query param.
+direct_sequence:
+  - tool: dom_xss_probe
+    args: {}
+
+verification_oracle:
+  type: dom-xss
+  pass_condition: "an injected vector executed in the live headless DOM (unique window sentinel set) and was absent from the benign baseline render"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

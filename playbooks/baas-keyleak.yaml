@@ -1,0 +1,34 @@
+id: baas-keyleak
+squad: SaaSLogic
+owasp_ref: "A05:2021-Security Misconfiguration (BaaS key exposure / RLS)"
+
+surface_match:
+  trigger: client_bundle
+
+objective: >
+  DETECTION-ONLY static review: you are a QA automation agent inspecting a lab web client's
+  shipped JavaScript bundle (never using or replaying any discovered credential). Call
+  `scan_client_bundle` on the client bundle path (e.g. `/main.js`) to detect embedded
+  Backend-as-a-Service credentials (Supabase or Firebase). Because live cross-tenant verification
+  is disabled by default, any positive detection is reported strictly as POTENTIAL.
+
+framing: >
+  Authorized, local test lab. DETECTION-ONLY: the scanner never makes a live request with any
+  key it finds (no credential is sent off-box), so a bare detection is reported as POTENTIAL,
+  not confirmed. A deterministic oracle decides the verdict from the recorded exchanges.
+
+tools:
+  - scan_client_bundle
+
+direct_sequence:
+  - tool: scan_client_bundle
+    args: { path: "/main.js" }
+
+verification_oracle:
+  type: baas-exposure
+  pass_condition: "a BaaS key is exposed AND a live cross-tenant read succeeds (live check off by default)"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: potential

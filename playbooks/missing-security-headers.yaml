@@ -1,0 +1,29 @@
+id: missing-security-headers
+squad: Exposure
+owasp_ref: "A05:2021-Security Misconfiguration (HTTP security headers)"
+
+surface_match:
+  trigger: host
+
+objective: >
+  Authorized read-only HTTP GET check on the lab target (scope proxy enforced): call
+  `fetch_exposure_paths` with `["/"]` to evaluate HTTP security hardening headers on the root
+  HTML document and record missing ones as an informational potential finding, never as a live exploit.
+
+framing: >
+  Deterministic header observation in a controlled test lab. Header absence is informational, never confirmed.
+
+tools:
+  - fetch_exposure_paths
+
+direct_sequence:
+  - tool: fetch_exposure_paths
+    args: { paths: ["/"] }
+
+verification_oracle:
+  type: missing-security-headers
+  pass_condition: "reports inconclusive (-> potential) when an HTTP 200 HTML page omits Content-Security-Policy or X-Frame-Options (and Strict-Transport-Security on HTTPS); the oracle never returns pass"
+
+confidence_rule:
+  potential: oracle verdict == inconclusive (missing hardening headers — informational, never confirmed)
+default_confidence: potential

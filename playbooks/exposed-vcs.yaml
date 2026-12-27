@@ -1,0 +1,31 @@
+id: exposed-vcs
+squad: Exposure
+owasp_ref: "A05:2021-Security Misconfiguration (exposed VCS metadata)"
+
+surface_match:
+  trigger: host
+
+objective: >
+  Authorized read-only HTTP GET check on the lab target (scope proxy enforced): check whether
+  version-control metadata files are served from the web root. Call `fetch_exposure_paths` with
+  standard candidate paths `["/.git/config", "/.git/HEAD", "/.hg/requires", "/.svn/entries"]`
+  and let the non-LLM oracle decide from recorded response content.
+
+framing: >
+  Deterministic check in a controlled test lab. Structural content signature, never status alone.
+
+tools:
+  - fetch_exposure_paths
+
+direct_sequence:
+  - tool: fetch_exposure_paths
+    args: { paths: ["/.git/config", "/.git/HEAD", "/.hg/requires", "/.svn/entries"] }
+
+verification_oracle:
+  type: exposed-vcs
+  pass_condition: "a structurally-recognised VCS config/HEAD/requires file is served with HTTP 200 (SPA catch-all HTML rejected)"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

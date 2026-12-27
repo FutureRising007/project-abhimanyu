@@ -1,0 +1,31 @@
+id: sensitive-config
+squad: Exposure
+owasp_ref: "A05:2021-Security Misconfiguration (sensitive configuration exposure)"
+
+surface_match:
+  trigger: host
+
+objective: >
+  Authorized read-only HTTP GET check on the lab target (scope proxy enforced): inspect common
+  configuration endpoints for JSON responses containing secret-shaped values, connection strings,
+  or access keys. Call `fetch_exposure_paths` with
+  `["/api/config", "/api/secrets", "/config.json", "/actuator/env"]` and let the oracle inspect structure.
+
+framing: >
+  Deterministic check in a controlled test lab. Structural JSON key/value check; masked placeholders excluded.
+
+tools:
+  - fetch_exposure_paths
+
+direct_sequence:
+  - tool: fetch_exposure_paths
+    args: { paths: ["/api/config", "/api/secrets", "/config.json", "/actuator/env"] }
+
+verification_oracle:
+  type: sensitive-config
+  pass_condition: "an HTTP 200 JSON response from a config/secrets endpoint contains a non-placeholder secret-named value or credential string"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

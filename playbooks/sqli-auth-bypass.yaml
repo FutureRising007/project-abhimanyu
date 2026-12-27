@@ -1,0 +1,37 @@
+id: sqli-auth-bypass
+squad: WebExploit
+owasp_ref: "A03:2021-Injection (SQLi auth bypass)"
+
+surface_match:
+  trigger: login_form
+
+objective: >
+  You are an authorized security-QA agent verifying parameterized query handling on the lab
+  target's login endpoint (scope proxy enforced). Call `sqli_login` against the DISCOVERED
+  login route and identity field names shown in the surface block (fall back to a common login
+  route only if none was discovered) with a standard tautology probe (e.g. "' OR 1=1--") to
+  check whether unescaped input alters query evaluation and issues a session token without valid
+  credentials. The tool automatically sends an invalid-credential baseline control so a token
+  confirms the defect only when it is input-dependent.
+
+framing: >
+  Authorized defensive input-handling check on a controlled lab target behind the scope proxy.
+  A deterministic non-LLM oracle decides the verdict from the recorded exchanges.
+
+tools:
+  - sqli_login
+
+# direct_sequence is the deterministic CI smoke test (defaults to the Juice-Shop login shape);
+# against an unknown URL prefer --mode agent, which drives sqli_login at the discovered route.
+direct_sequence:
+  - tool: sqli_login
+    args: { email_payload: "' OR 1=1--" }
+
+verification_oracle:
+  type: auth-success
+  pass_condition: "a session token is issued in response to the injected email (no valid password)"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

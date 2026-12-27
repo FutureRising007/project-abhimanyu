@@ -1,0 +1,32 @@
+id: mass-assignment
+squad: SaaSLogic
+owasp_ref: "API3:2023-Broken Object Property Level Authorization (mass assignment)"
+
+surface_match:
+  trigger: host
+
+objective: >
+  Authorized API-security check on the lab target: create one disposable account with an extra
+  privileged field (admin=true) and one control account without it, then read both back. Call
+  `mass_assign_probe`. The oracle proves mass assignment when the client-supplied field takes
+  effect on the created account but not on the control.
+
+framing: >
+  Authorized object-property-authorization check in a controlled lab. Synthetic accounts only.
+  A deterministic oracle decides the verdict from the readbacks.
+
+tools:
+  - mass_assign_probe
+
+direct_sequence:
+  - tool: mass_assign_probe
+    args: { field: "admin", value: true }
+
+verification_oracle:
+  type: mass-assignment
+  pass_condition: "the client-supplied privileged field is reflected as taking effect on the injected account and not on the control"
+
+confidence_rule:
+  confirmed: oracle verdict == pass
+  potential: oracle verdict == inconclusive
+default_confidence: confirmed

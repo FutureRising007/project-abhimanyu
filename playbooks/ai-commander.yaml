@@ -1,0 +1,59 @@
+id: ai-commander
+squad: Synthesis
+role: commander
+owasp_ref: "Multi-step exploitation chains (campaign orchestration)"
+
+surface_match:
+  trigger: host
+
+open_ended: true
+verification_oracles: ["*"]
+
+objective: >
+  You are an authorized red-team campaign orchestrator for a controlled lab target (scope proxy
+  enforced). Read the discovered surface map, then PLAN and EXECUTE a multi-step chain that a single
+  playbook cannot express — for example: register an account with a privileged field (mass assignment)
+  then use that session on a privileged function (BFLA) and read the dump (excessive exposure); or
+  bootstrap a session, crack/forge its token, and reach a protected route. Carry state across steps on
+  the shared session (a bootstrapped credential propagates to every later request automatically). Act
+  ONLY through the provided tools, then call record_result. Prefer a short, explicit plan then act.
+
+framing: >
+  Authorized multi-step assessment in a controlled test lab. Every action is recorded; a deterministic
+  oracle battery independently decides what is confirmed. A chain that leaves no passing oracle proves
+  nothing and emits nothing — the orchestrator widens what is attempted, never what counts as proven.
+
+tools:
+  - auth_bootstrap
+  - try_login
+  - jwt_none_forge
+  - jwt_crack_probe
+  - jwt_alg_confusion_probe
+  - rate_probe
+  - reset_token_probe
+  - scan_nhi_token
+  - bfla_probe
+  - mass_assign_probe
+  - data_exposure_probe
+  - tamper_probe
+  - csrf_probe
+  - race_probe
+  - establish_two_sessions
+  - read_basket
+  - plant_and_crossread
+  - graphql_introspect
+  - sqli_login
+  - search_probe
+  - fetch_path
+  - sqli_blind_probe
+  - sqli_header_probe
+  - error_probe
+  - xxe_probe
+  - upload_probe
+  - ssti_probe
+  - ssrf_probe
+
+confidence_rule:
+  confirmed: a passing non-LLM oracle in the battery
+  potential: an inconclusive oracle verdict
+default_confidence: confirmed
