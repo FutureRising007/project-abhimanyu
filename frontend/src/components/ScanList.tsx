@@ -1,6 +1,7 @@
 import type { Finding, LiveEvent } from "../types";
 import { isRunning, MODE_LABELS, STATUS_LABELS, squadSummary, type SquadArc, type WebModel } from "../web/model";
 import { describeEvent, describeTermination, localTime } from "../telemetry";
+import { SoundToggle } from "./SoundToggle";
 
 interface Props {
   web: WebModel;
@@ -22,7 +23,10 @@ export function ScanList({ web, events, live, selectedId, onSelect, onWebView, c
   return (
     <div className="modules">
       {children}
-      <div className="actions"><button type="button" onClick={onWebView}>3D view</button></div>
+      <div className="actions">
+        <button type="button" onClick={onWebView}>3D view</button>
+        <SoundToggle />
+      </div>
       {web.squads.length === 0 && <p>No modules reported for this scan yet.</p>}
       {squads.map((s) => {
         const threads = web.threads.slice(s.from, s.from + s.count);

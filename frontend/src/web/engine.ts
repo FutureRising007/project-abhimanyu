@@ -5,6 +5,7 @@ import { Labels } from "./labels";
 import { isBroken, replayOrder, type Signal, type Stop, type WebModel } from "./model";
 import { RINGS, WebSim } from "./sim";
 import type { Finding } from "../types";
+import { soundEngine } from "../audio/engine";
 
 export interface EngineEvents {
   onPick: (thread: string) => void;
@@ -70,6 +71,7 @@ export class WebEngine {
     this.observer.observe(stage);
     this.listen();
     this.fit();
+    soundEngine.setAmbient(true);
     document.fonts?.ready.then(() => this.labels.measure());
     this.raf = requestAnimationFrame(this.frame);
   }
@@ -78,6 +80,8 @@ export class WebEngine {
     cancelAnimationFrame(this.raf);
     this.observer.disconnect();
     this.abort.abort();
+    soundEngine.stopFuses();
+    soundEngine.setAmbient(false);
   }
 
   get replaying() {
@@ -124,6 +128,7 @@ export class WebEngine {
       if (fly) {
         sim.kick(i, 1.6);
         this.cam.flyAlong(tip, sim.angles[i]);
+        soundEngine.playSelect(i, sim.count, sim.angles[i], this.cam.shot.yaw);
       } else if (!this.userMoved) {
         const rest = this.cam.restFor(tip, sim.angles[i]);
         if (this.placed) this.cam.ease(rest);
@@ -142,8 +147,13 @@ export class WebEngine {
     if (!sim || this.script || now - this.lastSignal < SIGNAL_GAP_MS) return;
     this.lastSignal = now;
     const i = s.thread ? this.index(s.thread, sim) : -1;
-    if (i >= 0) return sim.probe(i, s.kind === "probe" ? 1.8 : 0.9);
+    if (i >= 0) {
+      const intensity = s.kind === "probe" ? 1.0 : 0.55;
+      soundEngine.playProbe(i, sim.count, sim.angles[i], this.cam.shot.yaw, intensity);
+      return sim.probe(i, s.kind === "probe" ? 1.8 : 0.9);
+    }
     const arc = sim.model.squads.find((a) => a.id === s.squad);
+    if (arc) soundEngine.playStir();
     for (let j = 0; arc && j < arc.count; j++) sim.kick(arc.from + j, 0.5);
   }
 
@@ -157,6 +167,8 @@ export class WebEngine {
     this.userMoved = false;
     sim.recording = true;
     this.cam.home(1000);
+    soundEngine.stopFuses();
+    soundEngine.playReplayStart();
     this.changed();
     if (this.still || !order.length) this.skip();
   }
@@ -164,6 +176,7 @@ export class WebEngine {
   /** Ends a replay at its final state. */
   skip() {
     if (!this.script || !this.data) return;
+    soundEngine.stopFuses();
     const sim = new WebSim(this.data.web, this.still);
     sim.settle(replayOrder(this.data.web, this.data.findings).map((id) => this.index(id, sim)));
     this.use(sim);
@@ -180,6 +193,10 @@ export class WebEngine {
   private use(sim: WebSim) {
     this.sim = sim;
     sim.onBreak = (i) => this.broke(i);
+    sim.onIgnite = (i) => {
+      const id = sim.model.threads[i]?.id ?? String(i);
+      soundEngine.playFuse(`web:${id}`, i, sim.count, WebSim.FUSE_STEPS * STEP_MS, sim.angles[i], this.cam.shot.yaw);
+    };
     this.labels.build(sim);
   }
 
@@ -190,7 +207,10 @@ export class WebEngine {
   }
 
   private broke(i: number) {
-    if (this.script) this.events.onReplayStep(this.sim!.model.threads[i].id, "break");
+    const sim = this.sim!;
+    const id = sim.model.threads[i]?.id ?? String(i);
+    soundEngine.playBreak(`web:${id}`, i, sim.count, sim.kind(i) === "pot", sim.angles[i], this.cam.shot.yaw);
+    if (this.script) this.events.onReplayStep(id, "break");
     this.changed();
   }
 
@@ -205,6 +225,7 @@ export class WebEngine {
     if (!now) return;
     if (now.wait === REPLAY_PROBE && !now.lit) {
       sim.probe(now.thread);
+      soundEngine.playProbe(now.thread, sim.count, sim.angles[now.thread], this.cam.shot.yaw, 1.15);
       if (!this.userMoved) this.cam.watch(sim.node(now.thread, RINGS - 1).h, sim.angles[now.thread]);
       this.events.onReplayStep(sim.model.threads[now.thread].id, "probe");
     }

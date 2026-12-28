@@ -5,6 +5,7 @@
 .breach p { margin: 0; }
 .breach .tagline { margin-top: 10px; font-size: 18px; color: var(--bone); }
 .breach-status { min-height: 22px; margin-top: 10px !important; font-size: 15px; color: var(--dim); }
+.breach-sound { position: absolute; right: 24px; bottom: 24px; z-index: 2; }
 
 /* The name arrives in two halves, cut along the path of a blade. */
 .slash { position: relative; display: inline-block; font-size: clamp(44px, 7vw, 76px); line-height: 1; font-weight: 700; }

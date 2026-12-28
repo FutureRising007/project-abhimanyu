@@ -49,6 +49,7 @@ export class WebSim {
   quiet = false; // true while settling: no sparks, flash or callbacks
   recording = false;
   onBreak: (thread: number) => void = () => {};
+  onIgnite: (thread: number) => void = () => {};
   private tick = 0;
   private random = seeded();
 
@@ -111,7 +112,9 @@ export class WebSim {
 
   /** Lights the fuse. The thread breaks when the burn reaches the rim. */
   ignite(i: number) {
-    if (this.kind(i) && !this.heat[i]) this.heat[i] = 0.001;
+    if (!this.kind(i) || this.heat[i]) return;
+    this.heat[i] = 0.001;
+    if (!this.quiet) this.onIgnite(i);
   }
 
   reset(i: number) {

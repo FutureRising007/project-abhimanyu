@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState }
 import type { Finding, Report } from "../types";
 import { WebEngine } from "../web/engine";
 import { coreLabel, squadLabel, stopsFor, type Signal, type WebModel } from "../web/model";
+import { SoundToggle } from "./SoundToggle";
 
 export interface StageHandle {
   signal: (s: Signal) => void;
@@ -99,6 +100,7 @@ export const WebStage = forwardRef<StageHandle, Props>(function WebStage(props, 
         )}
         {!failed && <button type="button" onClick={() => engine.current?.resetView()}>Reset view</button>}
         <button type="button" onClick={onListView}>List view</button>
+        <SoundToggle />
       </div>
       <p className="say">{failed ? "This browser cannot draw the web. Use the list view." : step || status}</p>
     </div>

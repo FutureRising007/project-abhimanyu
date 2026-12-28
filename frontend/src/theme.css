@@ -62,6 +62,12 @@ pre { margin: 0; padding: 10px 12px; font: 14px/1.5 var(--mono); white-space: pr
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .actions button { padding: 0 18px; background: var(--plum); color: var(--bone); font-weight: 700; }
 .actions button:hover { background: var(--plum-light); }
+.sound-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 16px; background: var(--plum); color: var(--bone); font-weight: 700; }
+.sound-toggle:hover { background: var(--plum-light); }
+.sound-toggle[aria-pressed="false"] { color: var(--dim); opacity: .82; }
+.sound-toggle.compact { min-width: 44px; padding: 0 12px; font-size: 14px; background: rgba(73, 48, 74, 0.72); border: 1px solid rgba(255, 244, 234, 0.16); backdrop-filter: blur(6px); }
+.sound-toggle.compact:hover { background: rgba(93, 64, 94, 0.88); }
+.sound-toggle.compact .sound-label { display: none; }
 .stage .actions { position: absolute; left: 32px; bottom: 124px; }
 .say { position: absolute; left: 32px; bottom: 94px; width: calc(100% - var(--panel) - 96px); margin: 0; font-size: 15px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 
@@ -141,6 +147,8 @@ li.run_error > .module span { color: var(--pot); }
   .tag { padding: 0 9px; font-size: 15px; }
   .actions { gap: 8px; }
   .actions button { padding: 0 13px; font-size: 15px; }
+  .sound-toggle .sound-label { display: none; }
+  .sound-toggle { min-width: 44px; padding: 0 12px; }
   .stage .actions { left: 16px; right: 16px; bottom: 88px; flex-wrap: nowrap; }
   .say { left: 16px; bottom: 60px; width: calc(100% - 32px); font-size: 14px; }
   .proof, .console.list > .proof { position: static; width: auto; max-height: none; padding: 20px 16px 32px; }

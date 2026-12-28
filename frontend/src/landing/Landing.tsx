@@ -6,6 +6,7 @@ import { DEMO_REPORT } from "../demo";
 import { isLiveConfigured } from "../api";
 import { Backdrop } from "./backdrop";
 import { stageAt } from "./story";
+import { SoundToggle } from "../components/SoundToggle";
 import "./landing.css";
 
 const finding = (type: string) => DEMO_REPORT.findings.find((f) => f.type === type)!;
@@ -62,6 +63,7 @@ export function Landing() {
       <canvas ref={canvas} aria-hidden="true" />
       <header>
         <a className="name" href="./"><Mark />{PRODUCT}</a>
+        <SoundToggle compact />
         {isLiveConfigured && <a href="?start">Start a scan</a>}
         <a href="?demo">Demo scan</a>
       </header>

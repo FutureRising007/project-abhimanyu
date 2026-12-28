@@ -6,6 +6,7 @@ import { Renderer, type Scene } from "../web/draw";
 import { buildWeb, stopsFor, type Stop } from "../web/model";
 import { RINGS, WebSim } from "../web/sim";
 import { STAGES, brokenAt } from "./story";
+import { soundEngine } from "../audio/engine";
 
 const STEP_MS = 16.6;
 const PROBE_EVERY = 150; // steps between requests while agents work on a thread
@@ -47,13 +48,28 @@ export class Backdrop {
     this.observer = new ResizeObserver(() => this.fit());
     this.observer.observe(canvas);
     this.fit();
+    this.wire(this.sim);
     this.cam.home();
+    soundEngine.setAmbient(true);
     this.raf = requestAnimationFrame(this.frame);
   }
 
   destroy() {
     cancelAnimationFrame(this.raf);
     this.observer.disconnect();
+    soundEngine.stopFuses();
+    soundEngine.setAmbient(false);
+  }
+
+  private wire(sim: WebSim) {
+    sim.onIgnite = (i) => {
+      const id = sim.model.threads[i]?.id ?? String(i);
+      soundEngine.playFuse(`landing:${id}`, i, sim.count, WebSim.FUSE_STEPS * STEP_MS, sim.angles[i], this.cam.shot.yaw);
+    };
+    sim.onBreak = (i) => {
+      const id = sim.model.threads[i]?.id ?? String(i);
+      soundEngine.playBreak(`landing:${id}`, i, sim.count, sim.kind(i) === "pot", sim.angles[i], this.cam.shot.yaw);
+    };
   }
 
   /** Forward burns the new threads. Backward shows the earlier web again, without effects. */
@@ -63,7 +79,9 @@ export class Backdrop {
     this.stage = stage;
     const wanted = brokenAt(stage);
     if (back || this.still) {
+      soundEngine.stopFuses();
       this.sim = new WebSim(this.web, this.still);
+      this.wire(this.sim);
       this.sim.settle(wanted.map(this.index));
       this.queue = [];
     } else {
@@ -96,7 +114,11 @@ export class Backdrop {
       this.queue = this.queue.slice(1);
       this.wait = BREAK_GAP;
     }
-    if (focus && !breaks.length && this.ticks++ % PROBE_EVERY === 0 && !this.still) this.sim.probe(this.index(focus), 1.6);
+    if (focus && !breaks.length && this.ticks++ % PROBE_EVERY === 0 && !this.still) {
+      const i = this.index(focus);
+      this.sim.probe(i, 1.6);
+      if (i >= 0) soundEngine.playProbe(i, this.sim.count, this.sim.angles[i], this.cam.shot.yaw, 0.75);
+    }
     this.sim.step();
   }
 
